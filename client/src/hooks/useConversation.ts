@@ -4,6 +4,7 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { Message, MessageStatus, Reaction } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
+import { applyReactions } from '~/utils/reactions';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -108,10 +109,11 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
-	// A reaction changed (mine from another tab, or the partner's): the server sends the whole list, so just take it
-	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[] }>('messageReaction', (e) => {
+	// A reaction changed (mine from another tab, or the partner's). The revision guards the order:
+	// a slow HTTP reply or socket event older than what is shown is ignored, never wiping a newer reaction.
+	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[]; reactionsRev: number }>('messageReaction', (e) => {
 		if (e.chatId !== chatId) return;
-		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? applyReactions(m, e.reactions, e.reactionsRev) : m)));
 	});
 
 	/**
@@ -132,13 +134,17 @@ export const useConversation = (chatId: string) => {
 			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: optimistic } : m)));
 			try {
 				const { data } = await api.put(`/messages/${messageId}/reaction`, { chatId, emoji: next });
-				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions as Reaction[] } : m)));
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? applyReactions(m, data.reactions as Reaction[], data.reactionsRev) : m)));
 			} catch (err) {
-				// Put only my entry back; a partner reaction that arrived meanwhile stays
+				// Put only my entry back, and only if it is still the one this request set: if another tab
+				// changed my reaction meanwhile, that newer choice stays. The partner's entry is never touched.
 				setMessages((prev) =>
-					prev.map((m) =>
-						m._id === messageId ? { ...m, reactions: [...(m.reactions || []).filter((r) => r.user !== me), ...(mine ? [mine] : [])] } : m
-					)
+					prev.map((m) => {
+						if (m._id !== messageId) return m;
+						const current = (m.reactions || []).find((r) => r.user === me);
+						if ((current?.emoji ?? null) !== next) return m;
+						return { ...m, reactions: [...(m.reactions || []).filter((r) => r.user !== me), ...(mine ? [mine] : [])] };
+					})
 				);
 				toast.error(errorMessage(err, 'Could not save your reaction'));
 			} finally {

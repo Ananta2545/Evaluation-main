@@ -61,12 +61,13 @@ const sendAttachments = asyncHandler(async (req, res) => {
 // PUT /api/messages/:messageId/reaction { chatId, emoji } — react, change my reaction, or remove it with emoji: null.
 // The emoji must be one the app offers; anything else is refused, never stored.
 const reactToMessage = asyncHandler(async (req, res) => {
-	const chat = await requireChatFor(req.body.chatId, req.user._id);
-	if (!('emoji' in req.body)) throw new HttpError(400, 'emoji is required (null removes your reaction)');
-	const emoji = req.body.emoji ?? null;
+	const body = req.body ?? {}; // a PUT with no JSON body is a clean 400 below, never a TypeError 500
+	const chat = await requireChatFor(body.chatId, req.user._id);
+	if (!('emoji' in body)) throw new HttpError(400, 'emoji is required (null removes your reaction)');
+	const emoji = body.emoji ?? null;
 	if (emoji !== null && !REACTION_EMOJIS.includes(emoji)) throw new HttpError(400, 'Unsupported reaction');
-	const reactions = await setReaction({ chat, messageId: req.params.messageId, userId: req.user._id, emoji });
-	res.json({ success: true, reactions });
+	const { reactions, reactionsRev } = await setReaction({ chat, messageId: req.params.messageId, userId: req.user._id, emoji });
+	res.json({ success: true, reactions, reactionsRev });
 });
 
 module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };

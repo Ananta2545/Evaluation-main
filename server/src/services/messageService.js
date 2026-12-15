@@ -73,15 +73,16 @@ const setReaction = async ({ chat, messageId, userId, emoji }) => {
 	const withoutMine = { $filter: { input: { $ifNull: ['$reactions', []] }, as: 'r', cond: { $ne: ['$$r.user', me] } } };
 	const reactions = emoji ? { $concatArrays: [withoutMine, [{ user: me, emoji }]] } : withoutMine;
 	// One atomic update-and-read: the emitted list is exactly what this request stored, never a stale snapshot
-	const message = await Message.findOneAndUpdate({ _id: messageId, chat: chat._id }, [{ $set: { reactions } }], { new: true, projection: { reactions: 1 } }).lean();
+	const reactionsRev = { $add: [{ $ifNull: ['$reactionsRev', 0] }, 1] };
+	const message = await Message.findOneAndUpdate({ _id: messageId, chat: chat._id }, [{ $set: { reactions, reactionsRev } }], { new: true, projection: { reactions: 1, reactionsRev: 1 } }).lean();
 	if (!message) throw new HttpError(404, 'Message not found');
 
 	const list = (message.reactions || []).map((r) => ({ user: String(r.user), emoji: r.emoji }));
 	// Both people, all their open apps: the other person sees it live, my other tabs stay in sync
-	const payload = { chatId: String(chat._id), messageId: String(messageId), reactions: list, actorId: String(userId) };
+	const payload = { chatId: String(chat._id), messageId: String(messageId), reactions: list, reactionsRev: message.reactionsRev, actorId: String(userId) };
 	emitToUser(userId, 'messageReaction', payload);
 	emitToUser(otherParticipant(chat, userId), 'messageReaction', payload);
-	return list;
+	return { reactions: list, reactionsRev: message.reactionsRev };
 };
 
 module.exports = { createMessage, advanceStatus, setReaction, isOnline };

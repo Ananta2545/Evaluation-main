@@ -20,7 +20,9 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 			continue;
 		}
 		const status = rankOf(existing.status) > rankOf(m.status) ? existing.status : m.status;
-		byId.set(id, { ...existing, ...m, status });
+		// Reactions never go backwards either: a reload fetched before a live update must not undo it
+		const staleReactions = (existing.reactionsRev || 0) > (m.reactionsRev || 0);
+		byId.set(id, { ...existing, ...m, status, ...(staleReactions ? { reactions: existing.reactions, reactionsRev: existing.reactionsRev } : {}) });
 	}
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };
@@ -33,3 +35,4 @@ export const makeMessageId = () => {
 };
 
 export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');
+

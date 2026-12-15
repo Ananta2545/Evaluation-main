@@ -32,6 +32,8 @@ export interface Message {
 	attachments?: Attachment[];
 	/** at most one entry per person */
 	reactions?: Reaction[];
+	/** server revision of the reaction list; older updates arriving late are ignored */
+	reactionsRev?: number;
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;

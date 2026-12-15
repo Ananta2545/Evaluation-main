@@ -1,6 +1,7 @@
 const { Schema, model } = require('mongoose');
 
 // The only reactions the app offers. The server checks against this list, so a client cannot store anything else.
+// Keep in sync with REACTION_EMOJIS in client/src/components/ConversationView.tsx (no shared package in this repo).
 const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
 
 const attachmentSchema = new Schema(
@@ -35,6 +36,8 @@ const messageSchema = new Schema(
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
 		reactions: { type: [reactionSchema], default: [] },
+		// Bumped on every reaction change, so a client can ignore a slow reply that arrives after a newer update
+		reactionsRev: { type: Number, default: 0 },
 	},
 	{ timestamps: true }
 );

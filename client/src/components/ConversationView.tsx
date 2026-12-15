@@ -22,7 +22,8 @@ const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
 
 // The reactions the app offers. The server keeps the same whitelist and refuses anything else.
-export const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
+// Keep in sync with REACTION_EMOJIS in server/src/models/message.model.js (no shared package in this repo).
+const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
 
 /** Reactions grouped for the chips under a bubble: one chip per emoji, with its count and whether I am one of them */
 const groupReactions = (reactions: { user: string; emoji: string }[] = [], me?: string) => {
@@ -51,11 +52,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	// Which message's reaction picker is open (one at a time), opened by hover button, tap, long-press or keyboard
 	const [pickerFor, setPickerFor] = useState<string | null>(null);
+	const [pickerBelow, setPickerBelow] = useState(false);
+	const pickerRef = useRef<HTMLDivElement>(null);
+	// Open downward only when the bubble sits too close to the top of the scroll area for the picker to fit above it
+	const openPicker = (messageId: string, bubble: HTMLElement | null) => {
+		const area = bottomRef.current;
+		setPickerBelow(!!bubble && !!area && bubble.getBoundingClientRect().top - area.getBoundingClientRect().top < 56);
+		setPickerFor(messageId);
+	};
+	// Keyboard users land inside the picker when it opens
+	useEffect(() => {
+		if (pickerFor) pickerRef.current?.querySelector('button')?.focus({ preventScroll: true });
+	}, [pickerFor]);
 	const longPressTimer = useRef<ReturnType<typeof setTimeout>>();
+	const longPressStart = useRef<{ x: number; y: number } | null>(null);
+	const lastPointerType = useRef('');
 	const cancelLongPress = () => clearTimeout(longPressTimer.current);
-	const startLongPress = (messageId: string) => {
+	const startLongPress = (messageId: string, e: React.PointerEvent) => {
 		cancelLongPress();
-		longPressTimer.current = setTimeout(() => setPickerFor(messageId), 450);
+		lastPointerType.current = e.pointerType;
+		longPressStart.current = { x: e.clientX, y: e.clientY };
+		const bubble = e.currentTarget as HTMLElement;
+		longPressTimer.current = setTimeout(() => openPicker(messageId, bubble), 450);
+	};
+	// A slight finger wobble is still a long-press; only real movement (scrolling) cancels it
+	const moveLongPress = (e: React.PointerEvent) => {
+		const start = longPressStart.current;
+		if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancelLongPress();
 	};
 	useEffect(() => () => cancelLongPress(), []);
 	// The picker closes on an outside tap/click or Escape, like every other popover in the app
@@ -73,13 +96,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	// Follow new messages, unless the reader scrolled up (their own messages always scroll down).
+	// Only a NEW message (or upload) scrolls: reacting to an older bubble must not jump the chat to the bottom.
+	const lastSeen = useRef<{ chatId: string; lastId: string; uploads: number }>({ chatId: '', lastId: '', uploads: 0 });
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
-		if (!el) return;
+		if (!el || loading) return;
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
-	}, [messages, uploads, partnerTyping, loading, user?._id]);
+		const prev = lastSeen.current;
+		const isNew = prev.chatId !== chat._id || prev.lastId !== (last?._id || '') || prev.uploads !== uploads.length;
+		lastSeen.current = { chatId: chat._id, lastId: last?._id || '', uploads: uploads.length };
+		if (isNew && (stickToBottom.current || last?.sender === user?._id)) el.scrollTop = el.scrollHeight;
+	}, [messages, uploads, loading, chat._id, user?._id]);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -328,7 +356,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												aria-label='React to message'
 												title='React'
 												onPointerDown={(e) => e.stopPropagation()}
-												onClick={() => setPickerFor(pickerFor === msg._id ? null : msg._id)}
+												onClick={(e) => (pickerFor === msg._id ? setPickerFor(null) : openPicker(msg._id, e.currentTarget.parentElement))}
 												className={`absolute top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-sm transition hover:text-purple-700 focus-visible:opacity-100 ${
 													isUserMessage ? '-left-9' : '-right-9'
 												} ${pickerFor === msg._id ? 'opacity-100' : 'opacity-60 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-60'}`}
@@ -338,10 +366,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										)}
 										{pickerFor === msg._id && (
 											<div
-												role='group'
+												ref={pickerRef}
+											role='group'
 												aria-label='Pick a reaction'
 												onPointerDown={(e) => e.stopPropagation()}
-												className={`absolute ${msgIndex === 0 ? 'top-full mt-1' : '-top-11'} z-20 flex gap-0.5 rounded-full border border-gray-200 bg-white px-1.5 py-1 shadow-lg ${isUserMessage ? 'right-0' : 'left-0'}`}
+												className={`absolute ${pickerBelow ? 'top-full mt-1' : '-top-11'} z-20 flex gap-0.5 rounded-full border border-gray-200 bg-white px-1.5 py-1 shadow-lg ${isUserMessage ? 'right-0' : 'left-0'}`}
 											>
 												{REACTION_EMOJIS.map((emoji) => {
 													const mine = msg.reactions?.some((r) => r.user === user?._id && r.emoji === emoji);
@@ -364,12 +393,13 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											</div>
 										)}
 									<div
-										onPointerDown={() => canReact && startLongPress(msg._id)}
+										onPointerDown={(e) => canReact && startLongPress(msg._id, e)}
 										onPointerUp={cancelLongPress}
 										onPointerCancel={cancelLongPress}
 										onPointerLeave={cancelLongPress}
-										onPointerMove={cancelLongPress}
-										onContextMenu={(e) => canReact && e.preventDefault()}
+										onPointerMove={moveLongPress}
+										// Long-press on touch must not pop the browser menu; desktop right-click (Copy etc.) stays
+									onContextMenu={(e) => canReact && lastPointerType.current !== 'mouse' && e.preventDefault()}
 										className={`relative rounded-xl border px-4 py-3 shadow-sm [-webkit-touch-callout:none] ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
