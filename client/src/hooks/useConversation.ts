@@ -118,10 +118,13 @@ export const useConversation = (chatId: string) => {
 	 * React to a message, change my reaction, or tap the same emoji again to remove it.
 	 * Shown at once (optimistic); if the server refuses, my old reaction comes back and a toast says so.
 	 */
+	const reacting = useRef(new Set<string>());
 	const react = useCallback(
 		async (messageId: string, emoji: string) => {
 			const message = messagesRef.current.find((m) => m._id === messageId);
 			if (!message || message.status === 'sending' || message.status === 'failed') return;
+			if (reacting.current.has(messageId)) return; // one in flight per message, so rapid taps cannot fight
+			reacting.current.add(messageId);
 			const before = message.reactions || [];
 			const mine = before.find((r) => r.user === me);
 			const next = mine?.emoji === emoji ? null : emoji;
@@ -131,8 +134,15 @@ export const useConversation = (chatId: string) => {
 				const { data } = await api.put(`/messages/${messageId}/reaction`, { chatId, emoji: next });
 				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions as Reaction[] } : m)));
 			} catch (err) {
-				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: before } : m)));
+				// Put only my entry back; a partner reaction that arrived meanwhile stays
+				setMessages((prev) =>
+					prev.map((m) =>
+						m._id === messageId ? { ...m, reactions: [...(m.reactions || []).filter((r) => r.user !== me), ...(mine ? [mine] : [])] } : m
+					)
+				);
 				toast.error(errorMessage(err, 'Could not save your reaction'));
+			} finally {
+				reacting.current.delete(messageId);
 			}
 		},
 		[chatId, me]

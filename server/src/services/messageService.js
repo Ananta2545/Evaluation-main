@@ -67,13 +67,15 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
  */
 const setReaction = async ({ chat, messageId, userId, emoji }) => {
 	if (!isId(messageId)) throw new HttpError(404, 'Message not found');
+	// Checked here as well as in the controller: the pipeline update below skips Mongoose validators
+	if (emoji !== null && !Message.REACTION_EMOJIS.includes(emoji)) throw new HttpError(400, 'Unsupported reaction');
 	const me = new mongoose.Types.ObjectId(String(userId));
 	const withoutMine = { $filter: { input: { $ifNull: ['$reactions', []] }, as: 'r', cond: { $ne: ['$$r.user', me] } } };
 	const reactions = emoji ? { $concatArrays: [withoutMine, [{ user: me, emoji }]] } : withoutMine;
-	const updated = await Message.updateOne({ _id: messageId, chat: chat._id }, [{ $set: { reactions } }]);
-	if (!updated.matchedCount) throw new HttpError(404, 'Message not found');
+	// One atomic update-and-read: the emitted list is exactly what this request stored, never a stale snapshot
+	const message = await Message.findOneAndUpdate({ _id: messageId, chat: chat._id }, [{ $set: { reactions } }], { new: true, projection: { reactions: 1 } }).lean();
+	if (!message) throw new HttpError(404, 'Message not found');
 
-	const message = await Message.findById(messageId, { reactions: 1 }).lean();
 	const list = (message.reactions || []).map((r) => ({ user: String(r.user), emoji: r.emoji }));
 	// Both people, all their open apps: the other person sees it live, my other tabs stay in sync
 	const payload = { chatId: String(chat._id), messageId: String(messageId), reactions: list, actorId: String(userId) };

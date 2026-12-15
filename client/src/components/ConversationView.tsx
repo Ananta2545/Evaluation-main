@@ -331,17 +331,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												onClick={() => setPickerFor(pickerFor === msg._id ? null : msg._id)}
 												className={`absolute top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-sm transition hover:text-purple-700 focus-visible:opacity-100 ${
 													isUserMessage ? '-left-9' : '-right-9'
-												} ${pickerFor === msg._id ? 'opacity-100' : 'opacity-60 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'}`}
+												} ${pickerFor === msg._id ? 'opacity-100' : 'opacity-60 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-60'}`}
 											>
 												<SmilePlus className='h-4 w-4' />
 											</button>
 										)}
 										{pickerFor === msg._id && (
 											<div
-												role='menu'
+												role='group'
 												aria-label='Pick a reaction'
 												onPointerDown={(e) => e.stopPropagation()}
-												className={`absolute -top-11 z-20 flex gap-0.5 rounded-full border border-gray-200 bg-white px-1.5 py-1 shadow-lg ${isUserMessage ? 'right-0' : 'left-0'}`}
+												className={`absolute ${msgIndex === 0 ? 'top-full mt-1' : '-top-11'} z-20 flex gap-0.5 rounded-full border border-gray-200 bg-white px-1.5 py-1 shadow-lg ${isUserMessage ? 'right-0' : 'left-0'}`}
 											>
 												{REACTION_EMOJIS.map((emoji) => {
 													const mine = msg.reactions?.some((r) => r.user === user?._id && r.emoji === emoji);
@@ -349,7 +349,6 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 														<button
 															key={emoji}
 															type='button'
-															role='menuitem'
 															aria-label={mine ? `Remove ${emoji} reaction` : `React with ${emoji}`}
 															aria-pressed={!!mine}
 															onClick={() => {
@@ -367,9 +366,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 									<div
 										onPointerDown={() => canReact && startLongPress(msg._id)}
 										onPointerUp={cancelLongPress}
+										onPointerCancel={cancelLongPress}
 										onPointerLeave={cancelLongPress}
 										onPointerMove={cancelLongPress}
-										className={`relative rounded-xl border px-4 py-3 shadow-sm ${
+										onContextMenu={(e) => canReact && e.preventDefault()}
+										className={`relative rounded-xl border px-4 py-3 shadow-sm [-webkit-touch-callout:none] ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>

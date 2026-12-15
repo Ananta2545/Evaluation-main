@@ -72,3 +72,24 @@ test('a stranger cannot react, and a message from another chat is not found', as
 test('reacting needs a login', async () => {
 	assert.equal((await t.api('PUT', `/messages/${messageId}/reaction`, { body: { chatId, emoji: '👍' } })).status, 401);
 });
+
+test('a missing emoji or chatId is refused, not treated as removal', async () => {
+	assert.equal((await t.api('PUT', `/messages/${messageId}/reaction`, { token: ann.token, body: { chatId } })).status, 400);
+	assert.equal((await t.api('PUT', `/messages/${messageId}/reaction`, { token: ann.token, body: { emoji: '👍' } })).status, 400);
+});
+
+test('the actor\'s own apps get the live event too (two tabs stay in sync)', async () => {
+	const a = await t.socketFor(ann.token);
+	const live = t.waitFor(a, 'messageReaction');
+	await react(ann.token, '🙏');
+	const event = await live;
+	assert.equal(event.actorId, ann.user._id);
+	assert.deepEqual(event.reactions, [{ user: ann.user._id, emoji: '🙏' }]);
+});
+
+test('parallel reactions from the same person still leave exactly one entry', async () => {
+	await Promise.all([react(bob.token, '❤️'), react(bob.token, '😮'), react(bob.token, '👍')]);
+	const stored = await storedReactions();
+	assert.equal(stored.filter((r) => r.user === bob.user._id).length, 1);
+	assert.equal(stored.filter((r) => r.user === ann.user._id).length, 1);
+});

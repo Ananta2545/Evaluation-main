@@ -1,5 +1,5 @@
 const Message = require('../models/message.model');
-const { REACTION_EMOJIS } = require('../models/message.model');
+const { REACTION_EMOJIS } = Message;
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
@@ -62,6 +62,7 @@ const sendAttachments = asyncHandler(async (req, res) => {
 // The emoji must be one the app offers; anything else is refused, never stored.
 const reactToMessage = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.body.chatId, req.user._id);
+	if (!('emoji' in req.body)) throw new HttpError(400, 'emoji is required (null removes your reaction)');
 	const emoji = req.body.emoji ?? null;
 	if (emoji !== null && !REACTION_EMOJIS.includes(emoji)) throw new HttpError(400, 'Unsupported reaction');
 	const reactions = await setReaction({ chat, messageId: req.params.messageId, userId: req.user._id, emoji });
