@@ -77,7 +77,8 @@ Server → client
 | `GET /chats` | my chats with `lastMessage` and `unreadCount` |
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |
-| `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
+| `GET /messages/:chatId?limit&before\|after\|around` | a page of messages, oldest first. `before`/`after` page from a cursor; `around` loads a context window around a message (returns `hasMore`, `hasNewer`) |
+| `GET /messages/:chatId/search?q&limit&before` | paginated text search inside a chat, newest match first (returns `matches`, `total`, `hasMore`) |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 
