@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, Reaction } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -108,6 +108,36 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
+	// A reaction changed (mine from another tab, or the partner's): the server sends the whole list, so just take it
+	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[] }>('messageReaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+	});
+
+	/**
+	 * React to a message, change my reaction, or tap the same emoji again to remove it.
+	 * Shown at once (optimistic); if the server refuses, my old reaction comes back and a toast says so.
+	 */
+	const react = useCallback(
+		async (messageId: string, emoji: string) => {
+			const message = messagesRef.current.find((m) => m._id === messageId);
+			if (!message || message.status === 'sending' || message.status === 'failed') return;
+			const before = message.reactions || [];
+			const mine = before.find((r) => r.user === me);
+			const next = mine?.emoji === emoji ? null : emoji;
+			const optimistic = [...before.filter((r) => r.user !== me), ...(next ? [{ user: me, emoji: next }] : [])];
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: optimistic } : m)));
+			try {
+				const { data } = await api.put(`/messages/${messageId}/reaction`, { chatId, emoji: next });
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions as Reaction[] } : m)));
+			} catch (err) {
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: before } : m)));
+				toast.error(errorMessage(err, 'Could not save your reaction'));
+			}
+		},
+		[chatId, me]
+	);
+
 	const emitText = useCallback(
 		(id: string, text: string) => {
 			if (!socket) return setStatus(id, 'failed');
@@ -191,5 +221,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react };
 };
