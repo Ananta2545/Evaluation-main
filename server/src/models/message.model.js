@@ -28,5 +28,7 @@ const messageSchema = new Schema(
 
 messageSchema.index({ chat: 1, createdAt: -1 });
 messageSchema.index({ chat: 1, sender: 1, status: 1 });
+// Compound text index scoped per chat for fast in-conversation search
+messageSchema.index({ chat: 1, content: 'text' }, { default_language: 'none' });
 
 module.exports = model('Message', messageSchema);

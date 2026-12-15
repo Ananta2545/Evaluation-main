@@ -23,11 +23,18 @@ export const useConversation = (chatId: string) => {
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	const [hasMoreOlder, setHasMoreOlder] = useState(false);
+	const [hasMoreNewer, setHasMoreNewer] = useState(false);
+	const [loadingOlder, setLoadingOlder] = useState(false);
+	const [loadingNewer, setLoadingNewer] = useState(false);
+	const [jumping, setJumping] = useState(false);
 	const [partnerTyping, setPartnerTyping] = useState(false);
 	const pending = useRef(new Map<string, Pending>());
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
+	const atLatestRef = useRef(true);
+	atLatestRef.current = !hasMoreNewer;
 	const me = user?._id ?? '';
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
@@ -46,6 +53,8 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
+		setHasMoreOlder(!!data.hasMore);
+		setHasMoreNewer(false);
 		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
@@ -55,6 +64,9 @@ export const useConversation = (chatId: string) => {
 		setLoading(true);
 		setError(null);
 		setMessages([]);
+		setHasMoreOlder(false);
+		setHasMoreNewer(false);
+		setJumping(false);
 		setPartnerTyping(false);
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
@@ -68,7 +80,9 @@ export const useConversation = (chatId: string) => {
 	// After a lost connection comes back, fetch what was missed meanwhile
 	useEffect(() => {
 		if (!socket) return;
-		const onReconnect = () => load().catch(() => {});
+		const onReconnect = () => {
+			if (atLatestRef.current) load().catch(() => {});
+		};
 		socket.io.on('reconnect', onReconnect);
 		return () => {
 			socket.io.off('reconnect', onReconnect);
@@ -85,13 +99,15 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<Message>('messageSent', (msg) => {
 		if (msg.chat !== chatId) return;
 		pending.current.delete(msg._id);
+		if (!atLatestRef.current) return;
 		setMessages((prev) => mergeMessages(prev, [msg]));
 	});
 
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
 		if (msg.chat !== chatId) return;
-		setMessages((prev) => mergeMessages(prev, [msg]));
 		setPartnerTyping(false);
+		if (!atLatestRef.current) return;
+		setMessages((prev) => mergeMessages(prev, [msg]));
 	});
 
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
@@ -140,14 +156,15 @@ export const useConversation = (chatId: string) => {
 			setUploads((prev) => [...prev, { id: uploadId, label }]);
 			try {
 				const { data } = await api.post('/messages/attachments', form, { timeout: 120_000 });
-				setMessages((prev) => mergeMessages(prev, [data.message]));
+				if (!atLatestRef.current) await load();
+				else setMessages((prev) => mergeMessages(prev, [data.message]));
 			} catch (err) {
 				toast.error(errorMessage(err, `Failed to send ${type}`));
 			} finally {
 				setUploads((prev) => prev.filter((u) => u.id !== uploadId));
 			}
 		},
-		[chatId]
+		[chatId, load]
 	);
 
 	const send = useCallback(
@@ -155,14 +172,93 @@ export const useConversation = (chatId: string) => {
 			const content = text.trim();
 			if (!content) return;
 			const id = makeMessageId();
-			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
+			const optimistic: Message = { _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() };
+			if (!atLatestRef.current) {
+				setMessages([optimistic]);
+				load().catch(() => {});
+			} else {
+				setMessages((prev) => mergeMessages(prev, [optimistic]));
+			}
 			pending.current.set(id, { text: content });
 			emitText(id, content);
 			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
 		},
-		[chatId, me, socket, emitText]
+		[chatId, me, socket, emitText, load]
 	);
+
+	const loadOlder = useCallback(async () => {
+		if (loadingOlder || !hasMoreOlder || messagesRef.current.length === 0) return;
+		const before = messagesRef.current[0]._id;
+		setLoadingOlder(true);
+		try {
+			const { data } = await api.get(`/messages/${chatId}`, { params: { before } });
+			setHasMoreOlder(!!data.hasMore);
+			setMessages((prev) => mergeMessages(data.messages as Message[], prev));
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not load older messages'));
+		} finally {
+			setLoadingOlder(false);
+		}
+	}, [chatId, hasMoreOlder, loadingOlder]);
+
+	const loadNewer = useCallback(async () => {
+		if (loadingNewer || !hasMoreNewer || messagesRef.current.length === 0) return;
+		const after = messagesRef.current[messagesRef.current.length - 1]._id;
+		setLoadingNewer(true);
+		try {
+			const { data } = await api.get(`/messages/${chatId}`, { params: { after } });
+			const newer = data.messages as Message[];
+			setHasMoreNewer(!!data.hasNewer);
+			setMessages((prev) => mergeMessages(prev, newer));
+			reportRead(newer);
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not load newer messages'));
+		} finally {
+			setLoadingNewer(false);
+		}
+	}, [chatId, hasMoreNewer, loadingNewer, reportRead]);
+
+	const jumpToMessage = useCallback(
+		async (targetId: string) => {
+			if (messagesRef.current.some((m) => m._id === targetId)) return true;
+			setJumping(true);
+			try {
+				const { data } = await api.get(`/messages/${chatId}`, { params: { around: targetId, limit: 50 } });
+				const windowMsgs = data.messages as Message[];
+				const currentIds = new Set(messagesRef.current.map((m) => m._id));
+				const overlapsLatest = atLatestRef.current && windowMsgs.some((m) => currentIds.has(m._id));
+
+				if (overlapsLatest || !data.hasNewer) {
+					setMessages((prev) => mergeMessages(windowMsgs, overlapsLatest ? prev : prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
+					setHasMoreNewer(false);
+				} else {
+					setMessages(windowMsgs);
+					setHasMoreNewer(true);
+				}
+				setHasMoreOlder(!!data.hasMore);
+				reportRead(windowMsgs);
+				return windowMsgs.some((m) => m._id === targetId);
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not jump to message'));
+				return false;
+			} finally {
+				setJumping(false);
+			}
+		},
+		[chatId, reportRead]
+	);
+
+	const jumpToLatest = useCallback(async () => {
+		setJumping(true);
+		try {
+			await load();
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not load latest messages'));
+		} finally {
+			setJumping(false);
+		}
+	}, [load]);
 
 	const retry = useCallback(
 		(id: string) => {
@@ -191,5 +287,24 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return {
+		messages,
+		uploads,
+		loading,
+		error,
+		hasMoreOlder,
+		hasMoreNewer,
+		loadingOlder,
+		loadingNewer,
+		jumping,
+		partnerTyping,
+		send,
+		sendFiles,
+		retry,
+		notifyTyping,
+		loadOlder,
+		loadNewer,
+		jumpToMessage,
+		jumpToLatest,
+	};
 };
