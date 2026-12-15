@@ -1,5 +1,5 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowDown, Check, CheckCheck, ChevronDown, ChevronUp, Clock, LoaderCircle, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -12,6 +12,7 @@ import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
+import { useChatSearch } from '~/hooks/useChatSearch';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
@@ -26,9 +27,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const {
+		messages,
+		uploads,
+		loading,
+		error,
+		hasMoreOlder,
+		hasMoreNewer,
+		loadingOlder,
+		loadingNewer,
+		jumping,
+		partnerTyping,
+		send,
+		sendFiles,
+		retry,
+		notifyTyping,
+		loadOlder,
+		loadNewer,
+		jumpToMessage,
+		jumpToLatest,
+	} = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const prevLastIdRef = useRef<string | undefined>(undefined);
+	const messageRefs = useRef(new Map<string, HTMLDivElement>());
+	const searchInputRef = useRef<HTMLInputElement>(null);
+	const navigateTokenRef = useRef(0);
+	const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
+	const [pulseId, setPulseId] = useState<string | null>(null);
+
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -37,13 +64,58 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	const navigateToMatch = useCallback(
+		async (messageId: string) => {
+			const token = ++navigateTokenRef.current;
+			stickToBottom.current = false;
+			const found = await jumpToMessage(messageId);
+			if (navigateTokenRef.current !== token || !found) return;
+			setPendingScrollId(messageId);
+		},
+		[jumpToMessage]
+	);
+
+	const search = useChatSearch(chat._id, navigateToMatch);
+
+	const closeSearch = () => {
+		navigateTokenRef.current++;
+		search.close();
+		setPendingScrollId(null);
+		setPulseId(null);
+	};
+
+	useEffect(() => {
+		if (!search.open) return;
+		const t = setTimeout(() => searchInputRef.current?.focus(), 0);
+		return () => clearTimeout(t);
+	}, [search.open]);
+
+	useEffect(() => {
+		if (!pendingScrollId) return;
+		const el = messageRefs.current.get(pendingScrollId);
+		if (!el) return;
+		stickToBottom.current = false;
+		el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		setPulseId(pendingScrollId);
+		setPendingScrollId(null);
+	}, [pendingScrollId, messages]);
+
+	useEffect(() => {
+		if (!pulseId) return;
+		const t = setTimeout(() => setPulseId(null), 1800);
+		return () => clearTimeout(t);
+	}, [pulseId]);
+
+	// Follow new messages, unless the reader scrolled up or is viewing a searched slice
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
-	}, [messages, uploads, partnerTyping, loading, user?._id]);
+		const isNewTail = !!last?._id && last._id !== prevLastIdRef.current;
+		prevLastIdRef.current = last?._id;
+		if (pendingScrollId || hasMoreNewer) return;
+		if (stickToBottom.current || (isNewTail && last?.sender === user?._id)) el.scrollTop = el.scrollHeight;
+	}, [messages, uploads, partnerTyping, loading, user?._id, pendingScrollId, hasMoreNewer]);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -215,29 +287,135 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		}
 	};
 
+	const handleReturnToLatest = () => {
+		stickToBottom.current = true;
+		void jumpToLatest();
+	};
+
+	const highlightQuery = search.open ? search.query.trim() : '';
+
 	return (
-		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
+		<div className='relative flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
 			{/* Header */}
-			<div className='sticky top-0 z-20 flex flex-shrink-0 items-center justify-between border-b bg-white px-4 py-3 shadow-sm'>
-				<div className='flex min-w-0 flex-1 items-center gap-3'>
-					<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
-						<MdArrowBack size={24} />
-					</Button>
-					<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
-						<img
-							className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
-							src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
-							onError={(e) => {
-								e.currentTarget.src = personPic;
-							}}
-							alt='profile'
-						/>
-						<div className='flex min-w-0 flex-1 flex-col'>
-							<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
-							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+			<div className='sticky top-0 z-20 flex-shrink-0 border-b bg-white shadow-sm'>
+				<div className='flex items-center justify-between gap-2 px-4 py-3'>
+					<div className='flex min-w-0 flex-1 items-center gap-3'>
+						<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
+							<MdArrowBack size={24} />
+						</Button>
+						<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
+							<img
+								className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
+								src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
+								onError={(e) => {
+									e.currentTarget.src = personPic;
+								}}
+								alt='profile'
+							/>
+							<div className='flex min-w-0 flex-1 flex-col'>
+								<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
+								<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+							</div>
 						</div>
 					</div>
+					<Button
+						variant='ghost'
+						size='icon'
+						type='button'
+						aria-label={search.open ? 'Close search' : 'Search in chat'}
+						title='Search in chat'
+						onClick={() => (search.open ? closeSearch() : search.setOpen(true))}
+						className={`shrink-0 rounded-full ${search.open ? 'bg-purple-100 text-[#641368]' : 'text-gray-600 hover:bg-gray-100'}`}
+					>
+						<Search className='h-5 w-5' />
+					</Button>
 				</div>
+
+				{search.open && (
+					<div className='flex items-center gap-1.5 border-t border-gray-100 bg-gray-50/80 px-3 py-2 sm:gap-2 sm:px-4'>
+						<label className='flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-purple-100 bg-white px-3 text-gray-500 shadow-sm focus-within:ring-2 focus-within:ring-purple-200'>
+							<Search className='h-4 w-4 shrink-0 text-gray-400' />
+							<input
+								ref={searchInputRef}
+								value={search.query}
+								onChange={(e) => search.setQuery(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === 'Escape') closeSearch();
+									else if (e.key === 'Enter') {
+										e.preventDefault();
+										if (e.shiftKey) search.stepNewer();
+										else void search.stepOlder();
+									}
+								}}
+								placeholder='Search messages'
+								aria-label='Search messages in this chat'
+								className='min-w-0 flex-1 bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400'
+							/>
+							{search.query && (
+								<button
+									type='button'
+									aria-label='Clear search'
+									onClick={() => {
+										search.setQuery('');
+										searchInputRef.current?.focus();
+									}}
+									className='rounded-full p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600'
+								>
+									<X className='h-3.5 w-3.5' />
+								</button>
+							)}
+						</label>
+
+						<div className='flex shrink-0 items-center gap-0.5 sm:gap-1'>
+							{search.loading || search.loadingMore || jumping ? (
+								<LoaderCircle className='mx-1.5 h-4 w-4 animate-spin text-[#641368]' />
+							) : search.error ? (
+								<span className='px-1 text-xs text-red-600'>{search.error}</span>
+							) : (
+								search.query.trim() && (
+									<span className='whitespace-nowrap px-1 text-xs font-medium tabular-nums text-gray-600'>
+										{search.total === 0 ? 'No matches' : `${search.activeIndex + 1} / ${search.total}`}
+									</span>
+								)
+							)}
+							<Button
+								variant='ghost'
+								size='icon'
+								type='button'
+								aria-label='Older match'
+								title='Older match (Enter)'
+								disabled={!search.canStepOlder || jumping}
+								onClick={() => void search.stepOlder()}
+								className='h-8 w-8 rounded-full text-gray-600 hover:bg-purple-50 hover:text-[#641368]'
+							>
+								<ChevronUp className='h-4 w-4' />
+							</Button>
+							<Button
+								variant='ghost'
+								size='icon'
+								type='button'
+								aria-label='Newer match'
+								title='Newer match (Shift+Enter)'
+								disabled={!search.canStepNewer || jumping}
+								onClick={search.stepNewer}
+								className='h-8 w-8 rounded-full text-gray-600 hover:bg-purple-50 hover:text-[#641368]'
+							>
+								<ChevronDown className='h-4 w-4' />
+							</Button>
+							<Button
+								variant='ghost'
+								size='icon'
+								type='button'
+								aria-label='Close search'
+								title='Close search (Esc)'
+								onClick={closeSearch}
+								className='h-8 w-8 rounded-full text-gray-500 hover:bg-gray-200/70'
+							>
+								<X className='h-4 w-4' />
+							</Button>
+						</div>
+					</div>
+				)}
 			</div>
 
 			<div
@@ -271,6 +449,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				{!loading ? (
 					<>
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
+						{hasMoreOlder && (
+							<div className='flex justify-center'>
+								<button
+									type='button'
+									disabled={loadingOlder}
+									onClick={() => void loadOlder()}
+									className='rounded-full border border-purple-100 bg-white px-3.5 py-1 text-xs font-medium text-[#641368] shadow-sm hover:bg-purple-50 disabled:opacity-60'
+								>
+									{loadingOlder ? 'Loading…' : 'Load older messages'}
+								</button>
+							</div>
+						)}
 						{!error && messages.length === 0 && uploads.length === 0 && (
 							<div className='flex justify-center'>
 								<p className='rounded-lg bg-white px-4 py-2 text-sm text-gray-500 shadow-sm'>No messages yet. Say hello 👋</p>
@@ -281,12 +471,24 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const isActiveMatch = search.open && search.activeMatch?._id === msg._id;
+							const isPulsing = pulseId === msg._id;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div
+									ref={(el) => {
+										if (el) messageRefs.current.set(msg._id, el);
+										else messageRefs.current.delete(msg._id);
+									}}
+									data-message-id={msg._id}
+									className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`}
+									key={msg._id}
+								>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm transition-shadow lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${
+											isPulsing ? 'ring-2 ring-[#641368] ring-offset-2' : isActiveMatch ? 'ring-2 ring-purple-400/80 ring-offset-1' : ''
+										}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -307,7 +509,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											</div>
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{msg.content && (
+											<LinkifiedText
+												className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base'
+												text={msg.content.trim()}
+												highlight={highlightQuery}
+												activeHighlight={isActiveMatch}
+											/>
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
@@ -328,6 +537,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 								</div>
 							);
 						})}
+						{hasMoreNewer && (
+							<div className='flex justify-center gap-2 pt-1'>
+								<button
+									type='button'
+									disabled={loadingNewer}
+									onClick={() => void loadNewer()}
+									className='rounded-full border border-purple-100 bg-white px-3.5 py-1 text-xs font-medium text-[#641368] shadow-sm hover:bg-purple-50 disabled:opacity-60'
+								>
+									{loadingNewer ? 'Loading…' : 'Load newer messages'}
+								</button>
+							</div>
+						)}
 						{uploads.map((u) => (
 							<div className='flex justify-end' key={u.id}>
 								<div className='flex items-center gap-2 rounded-xl border border-[#FFE1FE] bg-[#FFE1FE]/70 px-4 py-3 text-sm text-gray-700 shadow-sm'>
@@ -347,6 +568,20 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					</div>
 				)}
 			</div>
+
+			{/* Jump back to live bottom when viewing an older search slice */}
+			{hasMoreNewer && (
+				<div className='pointer-events-none absolute bottom-20 right-4 z-10'>
+					<button
+						type='button'
+						onClick={handleReturnToLatest}
+						className='pointer-events-auto flex items-center gap-1.5 rounded-full border border-purple-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#641368] shadow-md hover:bg-purple-50'
+					>
+						<span>Jump to latest</span>
+						<ArrowDown className='h-3.5 w-3.5' />
+					</button>
+				</div>
+			)}
 
 			{/* Typing indicator bar, just above the input */}
 			{partnerTyping && (
