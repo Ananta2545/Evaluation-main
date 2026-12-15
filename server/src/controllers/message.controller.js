@@ -1,10 +1,11 @@
 const Message = require('../models/message.model');
+const { REACTION_EMOJIS } = Message;
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, setReaction } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +58,16 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:messageId/reaction { chatId, emoji } — react, change my reaction, or remove it with emoji: null.
+// The emoji must be one the app offers; anything else is refused, never stored.
+const reactToMessage = asyncHandler(async (req, res) => {
+	const body = req.body ?? {}; // a PUT with no JSON body is a clean 400 below, never a TypeError 500
+	const chat = await requireChatFor(body.chatId, req.user._id);
+	if (!('emoji' in body)) throw new HttpError(400, 'emoji is required (null removes your reaction)');
+	const emoji = body.emoji ?? null;
+	if (emoji !== null && !REACTION_EMOJIS.includes(emoji)) throw new HttpError(400, 'Unsupported reaction');
+	const { reactions, reactionsRev } = await setReaction({ chat, messageId: req.params.messageId, userId: req.user._id, emoji });
+	res.json({ success: true, reactions, reactionsRev });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };

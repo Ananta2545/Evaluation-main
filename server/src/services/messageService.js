@@ -3,7 +3,8 @@ const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { otherParticipant, isId } = require('../utils/chatAccess');
+const HttpError = require('../utils/httpError');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -57,4 +58,31 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Sets, changes or removes (`emoji: null`) one person's reaction to a message, and tells both people live.
+ * One reaction per person per message: the update is a single atomic pipeline that drops the caller's old
+ * entry before adding the new one, so two tabs racing can never leave the same person reacting twice.
+ * The caller must already be checked as a chat participant; here we only check the message is in that chat,
+ * so a message id from another chat is "not found", never a way in.
+ */
+const setReaction = async ({ chat, messageId, userId, emoji }) => {
+	if (!isId(messageId)) throw new HttpError(404, 'Message not found');
+	// Checked here as well as in the controller: the pipeline update below skips Mongoose validators
+	if (emoji !== null && !Message.REACTION_EMOJIS.includes(emoji)) throw new HttpError(400, 'Unsupported reaction');
+	const me = new mongoose.Types.ObjectId(String(userId));
+	const withoutMine = { $filter: { input: { $ifNull: ['$reactions', []] }, as: 'r', cond: { $ne: ['$$r.user', me] } } };
+	const reactions = emoji ? { $concatArrays: [withoutMine, [{ user: me, emoji }]] } : withoutMine;
+	// One atomic update-and-read: the emitted list is exactly what this request stored, never a stale snapshot
+	const reactionsRev = { $add: [{ $ifNull: ['$reactionsRev', 0] }, 1] };
+	const message = await Message.findOneAndUpdate({ _id: messageId, chat: chat._id }, [{ $set: { reactions, reactionsRev } }], { new: true, projection: { reactions: 1, reactionsRev: 1 } }).lean();
+	if (!message) throw new HttpError(404, 'Message not found');
+
+	const list = (message.reactions || []).map((r) => ({ user: String(r.user), emoji: r.emoji }));
+	// Both people, all their open apps: the other person sees it live, my other tabs stay in sync
+	const payload = { chatId: String(chat._id), messageId: String(messageId), reactions: list, reactionsRev: message.reactionsRev, actorId: String(userId) };
+	emitToUser(userId, 'messageReaction', payload);
+	emitToUser(otherParticipant(chat, userId), 'messageReaction', payload);
+	return { reactions: list, reactionsRev: message.reactionsRev };
+};
+
+module.exports = { createMessage, advanceStatus, setReaction, isOnline };

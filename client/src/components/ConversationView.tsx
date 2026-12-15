@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, SmilePlus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -21,12 +21,28 @@ import { formatClock } from '~/utils/format';
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
 
+// The reactions the app offers. The server keeps the same whitelist and refuses anything else.
+// Keep in sync with REACTION_EMOJIS in server/src/models/message.model.js (no shared package in this repo).
+const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
+
+/** Reactions grouped for the chips under a bubble: one chip per emoji, with its count and whether I am one of them */
+const groupReactions = (reactions: { user: string; emoji: string }[] = [], me?: string) => {
+	const groups = new Map<string, { emoji: string; count: number; mine: boolean }>();
+	for (const r of reactions) {
+		const g = groups.get(r.emoji) || { emoji: r.emoji, count: 0, mine: false };
+		g.count += 1;
+		if (r.user === me) g.mine = true;
+		groups.set(r.emoji, g);
+	}
+	return [...groups.values()];
+};
+
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,16 +50,64 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	// Which message's reaction picker is open (one at a time), opened by hover button, tap, long-press or keyboard
+	const [pickerFor, setPickerFor] = useState<string | null>(null);
+	const [pickerBelow, setPickerBelow] = useState(false);
+	const pickerRef = useRef<HTMLDivElement>(null);
+	// Open downward only when the bubble sits too close to the top of the scroll area for the picker to fit above it
+	const openPicker = (messageId: string, bubble: HTMLElement | null) => {
+		const area = bottomRef.current;
+		setPickerBelow(!!bubble && !!area && bubble.getBoundingClientRect().top - area.getBoundingClientRect().top < 56);
+		setPickerFor(messageId);
+	};
+	// Keyboard users land inside the picker when it opens
+	useEffect(() => {
+		if (pickerFor) pickerRef.current?.querySelector('button')?.focus({ preventScroll: true });
+	}, [pickerFor]);
+	const longPressTimer = useRef<ReturnType<typeof setTimeout>>();
+	const longPressStart = useRef<{ x: number; y: number } | null>(null);
+	const lastPointerType = useRef('');
+	const cancelLongPress = () => clearTimeout(longPressTimer.current);
+	const startLongPress = (messageId: string, e: React.PointerEvent) => {
+		cancelLongPress();
+		lastPointerType.current = e.pointerType;
+		longPressStart.current = { x: e.clientX, y: e.clientY };
+		const bubble = e.currentTarget as HTMLElement;
+		longPressTimer.current = setTimeout(() => openPicker(messageId, bubble), 450);
+	};
+	// A slight finger wobble is still a long-press; only real movement (scrolling) cancels it
+	const moveLongPress = (e: React.PointerEvent) => {
+		const start = longPressStart.current;
+		if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancelLongPress();
+	};
+	useEffect(() => () => cancelLongPress(), []);
+	// The picker closes on an outside tap/click or Escape, like every other popover in the app
+	useEffect(() => {
+		if (!pickerFor) return;
+		const close = () => setPickerFor(null);
+		const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+		document.addEventListener('pointerdown', close);
+		document.addEventListener('keydown', onKey);
+		return () => {
+			document.removeEventListener('pointerdown', close);
+			document.removeEventListener('keydown', onKey);
+		};
+	}, [pickerFor]);
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	// Follow new messages, unless the reader scrolled up (their own messages always scroll down).
+	// Only a NEW message (or upload) scrolls: reacting to an older bubble must not jump the chat to the bottom.
+	const lastSeen = useRef<{ chatId: string; lastId: string; uploads: number }>({ chatId: '', lastId: '', uploads: 0 });
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
-		if (!el) return;
+		if (!el || loading) return;
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
-	}, [messages, uploads, partnerTyping, loading, user?._id]);
+		const prev = lastSeen.current;
+		const isNew = prev.chatId !== chat._id || prev.lastId !== (last?._id || '') || prev.uploads !== uploads.length;
+		lastSeen.current = { chatId: chat._id, lastId: last?._id || '', uploads: uploads.length };
+		if (isNew && (stickToBottom.current || last?.sender === user?._id)) el.scrollTop = el.scrollHeight;
+	}, [messages, uploads, loading, chat._id, user?._id]);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -281,10 +345,62 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const canReact = msg.status !== 'sending' && msg.status !== 'failed';
+							const reactionGroups = groupReactions(msg.reactions, user?._id);
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`group flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									<div className='relative max-w-[85%] lg:max-w-2xl'>
+										{canReact && (
+											<button
+												type='button'
+												aria-label='React to message'
+												title='React'
+												onPointerDown={(e) => e.stopPropagation()}
+												onClick={(e) => (pickerFor === msg._id ? setPickerFor(null) : openPicker(msg._id, e.currentTarget.parentElement))}
+												className={`absolute top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-sm transition hover:text-purple-700 focus-visible:opacity-100 ${
+													isUserMessage ? '-left-9' : '-right-9'
+												} ${pickerFor === msg._id ? 'opacity-100' : 'opacity-60 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-60'}`}
+											>
+												<SmilePlus className='h-4 w-4' />
+											</button>
+										)}
+										{pickerFor === msg._id && (
+											<div
+												ref={pickerRef}
+											role='group'
+												aria-label='Pick a reaction'
+												onPointerDown={(e) => e.stopPropagation()}
+												className={`absolute ${pickerBelow ? 'top-full mt-1' : '-top-11'} z-20 flex gap-0.5 rounded-full border border-gray-200 bg-white px-1.5 py-1 shadow-lg ${isUserMessage ? 'right-0' : 'left-0'}`}
+											>
+												{REACTION_EMOJIS.map((emoji) => {
+													const mine = msg.reactions?.some((r) => r.user === user?._id && r.emoji === emoji);
+													return (
+														<button
+															key={emoji}
+															type='button'
+															aria-label={mine ? `Remove ${emoji} reaction` : `React with ${emoji}`}
+															aria-pressed={!!mine}
+															onClick={() => {
+																react(msg._id, emoji);
+																setPickerFor(null);
+															}}
+															className={`flex h-8 w-8 items-center justify-center rounded-full text-lg transition hover:scale-125 hover:bg-purple-50 ${mine ? 'bg-purple-100 ring-1 ring-purple-400' : ''}`}
+														>
+															{emoji}
+														</button>
+													);
+												})}
+											</div>
+										)}
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										onPointerDown={(e) => canReact && startLongPress(msg._id, e)}
+										onPointerUp={cancelLongPress}
+										onPointerCancel={cancelLongPress}
+										onPointerLeave={cancelLongPress}
+										onPointerMove={moveLongPress}
+										// Long-press on touch must not pop the browser menu; desktop right-click (Copy etc.) stays
+									onContextMenu={(e) => canReact && lastPointerType.current !== 'mouse' && e.preventDefault()}
+										className={`relative rounded-xl border px-4 py-3 shadow-sm [-webkit-touch-callout:none] ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>
@@ -324,6 +440,27 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
+										{reactionGroups.length > 0 && (
+											<div className={`mt-1.5 flex flex-wrap gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'}`}>
+												{reactionGroups.map((g) => (
+													<button
+														key={g.emoji}
+														type='button'
+														aria-label={g.mine ? `Remove your ${g.emoji} reaction (${g.count})` : `React with ${g.emoji} (${g.count} so far)`}
+														aria-pressed={g.mine}
+														onPointerDown={(e) => e.stopPropagation()}
+														onClick={() => react(msg._id, g.emoji)}
+														className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs shadow-sm transition hover:scale-105 ${
+															g.mine ? 'border-purple-400 bg-purple-100 font-semibold text-purple-800' : 'border-gray-200 bg-white text-gray-700'
+														}`}
+													>
+														<span className='text-sm leading-none'>{g.emoji}</span>
+														<span>{g.count}</span>
+													</button>
+												))}
+											</div>
+										)}
+									</div>
 									</div>
 								</div>
 							);

@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), reactions[] (`{user, emoji}`, at most one per person), reactionsRev (bumped on every reaction change so clients can ignore out-of-order updates) |
 
 ## Sending a message
 
@@ -67,6 +67,7 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `messageReaction` | `{ chatId, messageId, reactions, reactionsRev, actorId }` | both people (all their apps) |
 
 ## REST API
 
@@ -80,6 +81,7 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `PUT /messages/:messageId/reaction` | `{ chatId, emoji }`: set/change my reaction, or remove it with `emoji: null`. Only the offered emojis are accepted; answers `{ reactions, reactionsRev }` and both people then get `messageReaction` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
 
