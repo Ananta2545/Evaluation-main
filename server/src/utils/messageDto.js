@@ -7,6 +7,8 @@ const toMessageDto = (m) => {
 		sender: String(o.sender?._id || o.sender),
 		content: o.content || '',
 		attachments: o.attachments || [],
+		// Only who reacted with what: the emoji is a whitelisted string, so the client can render it as is
+		reactions: (o.reactions || []).map((r) => ({ user: String(r.user?._id || r.user), emoji: r.emoji })),
 		type: o.type || 'text',
 		status: o.status,
 		createdAt: o.createdAt,
