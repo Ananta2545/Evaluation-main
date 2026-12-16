@@ -29,11 +29,13 @@ const startTestServer = async () => {
 	};
 
 	const sockets = [];
-	const socketFor = (token) =>
+	const socketFor = (token, { withPresence = false } = {}) =>
 		new Promise((resolve, reject) => {
 			const s = connect(url, { auth: { token }, transports: ['websocket'], reconnection: false });
 			sockets.push(s);
-			s.on('connect', () => resolve(s));
+			// Register before connecting so even a fast initial snapshot is captured.
+			if (withPresence) s.once('onlineUsers', (online, offline) => resolve({ socket: s, online, offline }));
+			else s.once('connect', () => resolve(s));
 			s.on('connect_error', reject);
 		});
 	const waitFor = (socket, event, ms = 3000) =>
