@@ -1,13 +1,15 @@
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { requireChatFor } = require('../utils/chatAccess');
+const { isId, requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, editMessage, advanceStatus } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const MAX_CONTENT_LENGTH = 4000;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
 // Returns one page of messages, oldest first. `before` is the id of the oldest message you already have: pass it to get
@@ -35,6 +37,29 @@ const markChatRead = asyncHandler(async (req, res) => {
 	res.json({ success: true, updated: updated.length });
 });
 
+// PATCH /api/messages/:messageId { content }: the sender may change text for 15 minutes after sending.
+const editMessageText = asyncHandler(async (req, res) => {
+	const { messageId } = req.params;
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+
+	const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
+	if (!content) throw new HttpError(400, 'Message cannot be empty');
+	if (content.length > MAX_CONTENT_LENGTH) throw new HttpError(400, `Message is too long (max ${MAX_CONTENT_LENGTH} characters)`);
+
+	const existing = await Message.findById(messageId);
+	if (!existing) throw new HttpError(404, 'Message not found');
+	const chat = await requireChatFor(existing.chat, req.user._id);
+	if (String(existing.sender) !== String(req.user._id)) throw new HttpError(403, 'You can only edit your own messages');
+	if (existing.content === content) throw new HttpError(400, 'Message has not changed');
+
+	const earliestCreatedAt = new Date(Date.now() - EDIT_WINDOW_MS);
+	if (existing.createdAt < earliestCreatedAt) throw new HttpError(400, 'Messages can only be edited within 15 minutes');
+
+	const message = await editMessage({ chat, messageId, senderId: req.user._id, content, earliestCreatedAt });
+	if (!message) throw new HttpError(400, 'Messages can only be edited within 15 minutes');
+	res.json({ success: true, message });
+});
+
 // POST /api/messages/attachments (multipart: chatId, content?, id?, files[])
 const sendAttachments = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.body.chatId, req.user._id);
@@ -57,4 +82,4 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+module.exports = { listMessages, markChatRead, editMessageText, sendAttachments };
