@@ -113,7 +113,7 @@ test('typing is passed to the other person only', async () => {
 	assert.deepEqual(await typing, { chatId, senderId: ann.user._id });
 });
 
-test('attachments: upload, share, and refuse a file a browser could run', async () => {
+test('attachments: upload to Cloudinary, share, and refuse a file a browser could run', async () => {
 	const b = await t.socketFor(bob.token);
 	const form = new FormData();
 	form.append('chatId', chatId);
@@ -124,13 +124,132 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 	const msg = await received;
 	assert.equal(msg.attachments[0].name, 'notes.txt');
 	assert.equal(msg.attachments[0].kind, 'file');
-	assert.equal((await fetch(`${t.url}${msg.attachments[0].url}`)).status, 200);
+	assert.match(msg.attachments[0].url, /^https:\/\/res\.cloudinary\.com\/test-cloud\/raw\/upload\//);
+	assert.equal(msg.attachments[0].url.startsWith('/uploads/'), false);
 
 	const evil = new FormData();
 	evil.append('chatId', chatId);
 	evil.append('files', new Blob(['<script>alert(1)</script>'], { type: 'text/html' }), 'x.html');
 	const bad = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: evil });
 	assert.equal(bad.status, 400);
+});
+
+test('multiple images with caption are saved to Cloudinary, delivered live, and shown in chat list preview', async () => {
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const id = '65f000000000000000000099';
+	const uploadsBefore = t.cloudinaryUploads.length;
+	const form = new FormData();
+	form.append('chatId', chatId);
+	form.append('id', id);
+	form.append('content', '  Sunset & mountains  ');
+	form.append('files', new Blob(['img1'], { type: 'image/png' }), 'sunset.png');
+	form.append('files', new Blob(['img2'], { type: 'image/jpeg' }), 'mountains.jpg');
+
+	const sent = t.waitFor(a, 'messageSent');
+	const received = t.waitFor(b, 'newMessageReceived');
+	const res = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: form });
+	assert.equal(res.status, 201);
+	const created = (await res.json()).message;
+	const [echoed, got] = await Promise.all([sent, received]);
+
+	assert.equal(t.cloudinaryUploads.length - uploadsBefore, 2);
+	assert.equal(t.cloudinaryUploads[uploadsBefore].options.resource_type, 'image');
+	assert.equal(t.cloudinaryUploads[uploadsBefore + 1].options.resource_type, 'image');
+
+	for (const m of [created, echoed, got]) {
+		assert.equal(m._id, id);
+		assert.equal(m.content, 'Sunset & mountains');
+		assert.equal(m.attachments.length, 2);
+		assert.equal(m.attachments[0].kind, 'image');
+		assert.equal(m.attachments[0].name, 'sunset.png');
+		assert.match(m.attachments[0].url, /^https:\/\/res\.cloudinary\.com\/test-cloud\/image\/upload\//);
+		assert.equal(m.attachments[1].kind, 'image');
+		assert.equal(m.attachments[1].name, 'mountains.jpg');
+		assert.match(m.attachments[1].url, /^https:\/\/res\.cloudinary\.com\/test-cloud\/image\/upload\//);
+	}
+
+	const chats = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(chats[0].lastMessage._id, id);
+	assert.equal(chats[0].lastMessage.content, 'Sunset & mountains');
+	assert.equal(chats[0].lastMessage.hasAttachments, true);
+
+	const history = (await t.api('GET', `/messages/${chatId}`, { token: bob.token })).body.messages;
+	const saved = history.find((m) => m._id === id);
+	assert.equal(saved.content, 'Sunset & mountains');
+	assert.equal(saved.attachments.length, 2);
+	assert.match(saved.attachments[0].url, /^https:\/\/res\.cloudinary\.com\/test-cloud\/image\/upload\//);
+});
+
+test('audio and video attachments upload via Cloudinary video resource type', async () => {
+	const b = await t.socketFor(bob.token);
+	const form = new FormData();
+	form.append('chatId', chatId);
+	form.append('files', new Blob(['audio-bytes'], { type: 'audio/webm' }), 'voice.webm');
+	form.append('files', new Blob(['video-bytes'], { type: 'video/mp4' }), 'clip.mp4');
+
+	const received = t.waitFor(b, 'newMessageReceived');
+	const res = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: form });
+	assert.equal(res.status, 201);
+	const msg = await received;
+	assert.equal(msg.attachments[0].kind, 'audio');
+	assert.match(msg.attachments[0].url, /^https:\/\/res\.cloudinary\.com\/test-cloud\/video\/upload\//);
+	assert.equal(msg.attachments[1].kind, 'video');
+	assert.match(msg.attachments[1].url, /^https:\/\/res\.cloudinary\.com\/test-cloud\/video\/upload\//);
+});
+
+test('image upload validation rejects svg, over-long caption, too many files, and outsiders without calling Cloudinary', async () => {
+	const uploadsBefore = t.cloudinaryUploads.length;
+
+	const svgForm = new FormData();
+	svgForm.append('chatId', chatId);
+	svgForm.append('files', new Blob(['<svg></svg>'], { type: 'image/svg+xml' }), 'bad.svg');
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: svgForm })).status, 400);
+
+	const longCaption = new FormData();
+	longCaption.append('chatId', chatId);
+	longCaption.append('content', 'a'.repeat(4001));
+	longCaption.append('files', new Blob(['img'], { type: 'image/png' }), 'ok.png');
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: longCaption })).status, 400);
+
+	const tooMany = new FormData();
+	tooMany.append('chatId', chatId);
+	for (let i = 0; i < 7; i++) tooMany.append('files', new Blob(['img'], { type: 'image/png' }), `img-${i}.png`);
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: tooMany })).status, 400);
+
+	const outsider = new FormData();
+	outsider.append('chatId', chatId);
+	outsider.append('content', 'sneaky');
+	outsider.append('files', new Blob(['img'], { type: 'image/png' }), 'pic.png');
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${cat.token}` }, body: outsider })).status, 404);
+
+	assert.equal(t.cloudinaryUploads.length, uploadsBefore);
+});
+
+test('Cloudinary failure rolls back partial batch uploads and missing credentials return 500 safely', async () => {
+	const destroysBefore = t.cloudinaryDestroys.length;
+	t.failUploadOnCall(2);
+	const form = new FormData();
+	form.append('chatId', chatId);
+	form.append('files', new Blob(['img1'], { type: 'image/png' }), 'one.png');
+	form.append('files', new Blob(['img2'], { type: 'image/png' }), 'two.png');
+	const failed = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: form });
+	assert.equal(failed.status, 502);
+	assert.equal(t.cloudinaryDestroys.length - destroysBefore, 1);
+
+	const prevSecret = process.env.CLOUDINARY_API_SECRET;
+	process.env.CLOUDINARY_API_SECRET = '';
+	try {
+		const noCreds = new FormData();
+		noCreds.append('chatId', chatId);
+		noCreds.append('files', new Blob(['img1'], { type: 'image/png' }), 'one.png');
+		const res = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: noCreds });
+		assert.equal(res.status, 500);
+		const body = await res.json();
+		assert.equal(body.success, false);
+		assert.equal(body.message.includes('CLOUDINARY_'), false);
+	} finally {
+		process.env.CLOUDINARY_API_SECRET = prevSecret;
+	}
 });
 
 test('a socket without a valid token is refused', async () => {

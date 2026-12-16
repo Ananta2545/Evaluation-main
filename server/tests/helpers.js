@@ -1,12 +1,64 @@
 const http = require('http');
+const { Writable } = require('stream');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { io: connect } = require('socket.io-client');
+const { v2: cloudinary } = require('cloudinary');
 const createApp = require('../src/app');
 const setupSocket = require('../src/socket');
 
-// Boots the whole server on a throw-away in-memory MongoDB and a random port
+// Boots the whole server on a throw-away in-memory MongoDB and a random port (with mocked Cloudinary storage)
 const startTestServer = async () => {
+	process.env.CLOUDINARY_CLOUD_NAME = 'test-cloud';
+	process.env.CLOUDINARY_API_KEY = 'test-key';
+	process.env.CLOUDINARY_API_SECRET = 'test-secret';
+
+	const cloudinaryUploads = [];
+	const cloudinaryDestroys = [];
+	const origUploadStream = cloudinary.uploader.upload_stream;
+	const origDestroy = cloudinary.uploader.destroy;
+	let nextUploadError = null;
+	let failOnUploadCall = null;
+	let uploadCallCount = 0;
+
+	cloudinary.uploader.upload_stream = (options, cb) => {
+		uploadCallCount += 1;
+		const callNumber = uploadCallCount;
+		const chunks = [];
+		const stream = new Writable({
+			write(chunk, _enc, next) {
+				chunks.push(chunk);
+				next();
+			},
+			final(next) {
+				next();
+			},
+		});
+		stream.on('finish', () => {
+			if (nextUploadError) {
+				const err = nextUploadError;
+				nextUploadError = null;
+				return cb(err);
+			}
+			if (failOnUploadCall && callNumber === failOnUploadCall) {
+				failOnUploadCall = null;
+				return cb(new Error('Simulated Cloudinary failure'));
+			}
+			const resourceType = options.resource_type || 'image';
+			const publicId = `${options.folder}/${options.public_id}`;
+			const secureUrl = `https://res.cloudinary.com/test-cloud/${resourceType}/upload/v1/${publicId}`;
+			const record = { options, size: Buffer.concat(chunks).length, public_id: publicId, secure_url: secureUrl };
+			cloudinaryUploads.push(record);
+			cb(null, { secure_url: secureUrl, public_id: publicId, resource_type: resourceType });
+		});
+		return stream;
+	};
+
+	cloudinary.uploader.destroy = async (publicId, options = {}) => {
+		cloudinaryDestroys.push({ publicId, options });
+		return { result: 'ok' };
+	};
+
 	const mongod = await MongoMemoryServer.create();
 	await mongoose.connect(mongod.getUri());
 	const server = http.createServer(createApp());
@@ -46,6 +98,8 @@ const startTestServer = async () => {
 		});
 
 	const stop = async () => {
+		cloudinary.uploader.upload_stream = origUploadStream;
+		cloudinary.uploader.destroy = origDestroy;
 		sockets.forEach((s) => s.close());
 		io.close();
 		await new Promise((r) => server.close(r));
@@ -53,7 +107,23 @@ const startTestServer = async () => {
 		await mongod.stop();
 	};
 
-	return { url, api, register, socketFor, waitFor, stop };
+	return {
+		url,
+		api,
+		register,
+		socketFor,
+		waitFor,
+		stop,
+		cloudinaryUploads,
+		cloudinaryDestroys,
+		failNextUpload: (err = new Error('Simulated Cloudinary failure')) => {
+			nextUploadError = err;
+		},
+		failUploadOnCall: (n) => {
+			uploadCallCount = 0;
+			failOnUploadCall = n;
+		},
+	};
 };
 
 module.exports = { startTestServer };
