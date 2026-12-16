@@ -65,8 +65,14 @@ Server → client
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
-| `isOnline` | `{ userId, online }` | people who share a chat with that user |
-| `onlineUsers` | `[userId]` | the socket that just connected |
+| `isOnline` | `{ userId, online: true }` or `{ userId, online: false, lastSeenAt }` | people who share a chat with that user |
+| `onlineUsers` | two arguments, `[userId]` and `[{ userId, lastSeenAt }]` for offline partners | the socket that just connected or reconnected |
+
+The first socket for a user announces them online. When the last socket disconnects, the server saves
+the UTC time and sends the same ISO timestamp to chat partners. It skips the offline announcement if
+the user has already reconnected. A partner with no recorded disconnect has a null timestamp.
+Chat responses supply the initial status, and live events take precedence over older snapshots.
+The header shows times in the viewer's time zone and uses the chat list's day labels.
 
 ## REST API
 

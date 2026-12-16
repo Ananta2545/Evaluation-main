@@ -24,7 +24,7 @@ const partnerIdsOf = async (userId) => {
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
- *   isOnline { userId, online }, onlineUsers [ids]
+ *   isOnline { userId, online, lastSeenAt? }, onlineUsers [ids], [offline partners]
  */
 const setupSocket = (httpServer) => {
 	const io = new Server(httpServer, {
@@ -92,8 +92,13 @@ const setupSocket = (httpServer) => {
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open
 			try {
-				await User.updateOne({ _id: me }, { $set: { lastSeenAt: new Date() } });
-				(await partnerIdsOf(me)).forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: false }));
+				const lastSeenAt = new Date();
+				await User.updateOne({ _id: me }, { $max: { lastSeenAt } });
+				const partners = await partnerIdsOf(me);
+				// A new tab may have connected while the database calls were in flight.
+				if (isOnline(me)) return;
+				const event = { userId: me, online: false, lastSeenAt: lastSeenAt.toISOString() };
+				partners.forEach((p) => emitToUser(p, 'isOnline', event));
 			} catch (err) {
 				console.error('[socket] disconnect cleanup failed:', err.message);
 			}
@@ -105,8 +110,13 @@ const setupSocket = (httpServer) => {
 			try {
 				const partners = await partnerIdsOf(me);
 				// first open app of this person: tell the people they chat with
-				if (firstApp) partners.forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: true }));
-				socket.emit('onlineUsers', partners.filter(isOnline));
+				if (firstApp && isOnline(me)) partners.forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: true }));
+				// Refresh times missed while disconnected. Keep the original first argument for older clients.
+				const people = await User.find({ _id: { $in: partners } }, 'lastSeenAt').lean();
+				const offline = people
+					.filter((p) => !isOnline(p._id))
+					.map((p) => ({ userId: String(p._id), lastSeenAt: p.lastSeenAt }));
+				socket.emit('onlineUsers', partners.filter(isOnline), offline);
 
 				// Messages that arrived while I was offline are now delivered
 				const chats = await Chat.find({ participants: me }, { _id: 1 }).lean();
