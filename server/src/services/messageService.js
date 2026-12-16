@@ -2,10 +2,14 @@ const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
+const HttpError = require('../utils/httpError');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { isId, otherParticipant } = require('../utils/chatAccess');
+const { removeUploads } = require('../middleware/upload');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+// How long after sending a message its sender can still delete it for everyone (the client hides the option after the same time)
+const DELETE_FOR_EVERYONE_MS = 60 * 60 * 1000;
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +61,38 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/** Hides a message from `userId` only. Their other open apps hide it too; the other person is not told. */
+const deleteForMe = async ({ chat, userId, messageId }) => {
+	const { matchedCount } = await Message.updateOne({ _id: messageId, chat: chat._id }, { $addToSet: { deletedFor: userId } });
+	if (!matchedCount) throw new HttpError(404, 'Message not found');
+	emitToUser(userId, 'messageDeleted', { chatId: String(chat._id), messageId, scope: 'me' });
+};
+
+/** Empties a message for both people and removes its files. Only its sender can, within DELETE_FOR_EVERYONE_MS. */
+const deleteForEveryone = async ({ chat, userId, messageId }) => {
+	const message = await Message.findOne({ _id: messageId, chat: chat._id }, { sender: 1, createdAt: 1 }).lean();
+	if (!message) throw new HttpError(404, 'Message not found');
+	if (String(message.sender) !== String(userId)) throw new HttpError(403, 'You can only delete your own messages for everyone');
+	if (Date.now() - message.createdAt.getTime() > DELETE_FOR_EVERYONE_MS) throw new HttpError(403, 'This message is too old to delete for everyone');
+
+	const deletedAt = new Date();
+	// Returns the message as it was before, so its files are known. `deletedAt: null` lets only the first of two
+	// simultaneous deletes (double click, two tabs) through: for the second there is nothing left to do.
+	const before = await Message.findOneAndUpdate({ _id: messageId, deletedAt: null }, { $set: { deletedAt, content: '', attachments: [] } }).lean();
+	if (!before) return;
+	await removeUploads(before.attachments);
+
+	const event = { chatId: String(chat._id), messageId, scope: 'everyone', deletedAt };
+	emitToUser(userId, 'messageDeleted', event);
+	emitToUser(otherParticipant(chat, userId), 'messageDeleted', event);
+};
+
+const deleteByScope = { me: deleteForMe, everyone: deleteForEveryone };
+
+const deleteMessage = async ({ chat, userId, messageId, scope }) => {
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+	if (!Object.hasOwn(deleteByScope, scope)) throw new HttpError(400, 'Choose who to delete the message for');
+	await deleteByScope[scope]({ chat, userId, messageId });
+};
+
+module.exports = { createMessage, advanceStatus, deleteMessage, isOnline };

@@ -10,6 +10,8 @@ const toMessageDto = (m) => {
 		type: o.type || 'text',
 		status: o.status,
 		createdAt: o.createdAt,
+		// `deletedFor` is left out on purpose: the other person must not learn that I deleted a message for myself
+		deletedAt: o.deletedAt || null,
 	};
 };
 
