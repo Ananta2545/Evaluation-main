@@ -136,3 +136,57 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+test('lastSeenAt updates when a user goes offline and is only sent to chat partners', async () => {
+	const [dan, eve, fay] = [await t.register('Dan'), await t.register('Eve'), await t.register('Fay')];
+	const { body: created } = await t.api('POST', '/chats', { token: eve.token, body: { userId: dan.user._id } });
+	const danEveChatId = created.chat._id;
+	assert.equal(created.chat.partner.online, false);
+	assert.equal(created.chat.partner.lastSeenAt, null);
+
+	const [e, f] = [await t.socketFor(eve.token), await t.socketFor(fay.token)];
+	const faySawDan = [];
+	f.on('isOnline', (payload) => {
+		if (payload.userId === dan.user._id) faySawDan.push(payload);
+	});
+
+	// Dan connects first device -> Eve sees Dan online
+	const onlineEvt = t.waitFor(e, 'isOnline');
+	const d1 = await t.socketFor(dan.token);
+	assert.deepEqual(await onlineEvt, { userId: dan.user._id, online: true });
+
+	// Dan connects a second device; closing the first keeps Dan online with no lastSeenAt update
+	const d2 = await t.socketFor(dan.token);
+	let unexpectedOffline = false;
+	const onUnexpected = (p) => {
+		if (p.userId === dan.user._id && !p.online) unexpectedOffline = true;
+	};
+	e.on('isOnline', onUnexpected);
+	d1.close();
+	await new Promise((r) => setTimeout(r, 150));
+	e.off('isOnline', onUnexpected);
+	assert.equal(unexpectedOffline, false);
+	let chatView = (await t.api('GET', `/chats/${danEveChatId}`, { token: eve.token })).body.chat;
+	assert.equal(chatView.partner.online, true);
+	assert.equal(chatView.partner.lastSeenAt, null);
+
+	// Closing the last device sets lastSeenAt, broadcasts it to Eve, and persists across reloads
+	const offlineEvtP = t.waitFor(e, 'isOnline');
+	d2.close();
+	const offlineEvt = await offlineEvtP;
+	assert.equal(offlineEvt.userId, dan.user._id);
+	assert.equal(offlineEvt.online, false);
+	assert.equal(typeof offlineEvt.lastSeenAt, 'string');
+	assert.equal(Number.isNaN(Date.parse(offlineEvt.lastSeenAt)), false);
+
+	const list = (await t.api('GET', '/chats', { token: eve.token })).body.chats;
+	assert.equal(list[0].partner.online, false);
+	assert.equal(list[0].partner.lastSeenAt, offlineEvt.lastSeenAt);
+
+	chatView = (await t.api('GET', `/chats/${danEveChatId}`, { token: eve.token })).body.chat;
+	assert.equal(chatView.partner.online, false);
+	assert.equal(chatView.partner.lastSeenAt, offlineEvt.lastSeenAt);
+
+	// Outsider Fay never receives Dan's presence or lastSeenAt updates
+	assert.deepEqual(faySawDan, []);
+});
