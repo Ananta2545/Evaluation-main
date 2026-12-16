@@ -88,6 +88,7 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - `useChatInbox(openChatId)` owns the chat list (React Query cache key `['chats']`) and updates it from socket events, so the list
   and the badges stay right without refetching. It also sends `message_delivered` / `messages_read`.
 - `useConversation(chatId)` owns the messages of the open chat: loading, sending, retry, ticks, typing.
+- `ConversationView` renders the message list, keeps the viewport pinned within `120px` of the bottom (including across media/viewport resizes), and shows a floating scroll-to-bottom button (`ScrollToBottomButton`) with a `99+`-capped counter of newly arrived partner messages (`client/src/utils/scrollUnread.ts`) when scrolled up; own messages, status updates, duplicates, and initial loads never increment the counter, and scrolling to the bottom resets it.
 - The page (`ChatsPage`) shows the list and the open chat side by side on desktop and one at a time on a phone.
 
 ## Where to hook in
