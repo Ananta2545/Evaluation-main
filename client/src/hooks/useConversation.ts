@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, Reaction } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
+import { withMyReaction } from '~/utils/reactions';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -99,6 +100,13 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	// A reaction was added, changed or removed (by either person, on any of their apps):
+	// the server sends the message's full reaction list, so every screen ends up identical.
+	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[] }>('messageReaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+	});
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -174,6 +182,28 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	/**
+	 * React to a message with `emoji`, or take my reaction back with null. Shown at once
+	 * (optimistic); the server's answer — and the live event to both people — carries the
+	 * authoritative list, and a failure puts the old reactions back.
+	 */
+	const react = useCallback(
+		async (messageId: string, emoji: string | null) => {
+			const before = messagesRef.current.find((m) => m._id === messageId)?.reactions;
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: withMyReaction(m.reactions, me, emoji) } : m)));
+			try {
+				const { data } = emoji
+					? await api.put(`/messages/${messageId}/reaction`, { emoji })
+					: await api.delete(`/messages/${messageId}/reaction`);
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions as Reaction[] } : m)));
+			} catch (err) {
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: before } : m)));
+				toast.error(errorMessage(err, 'Could not save your reaction'));
+			}
+		},
+		[me]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +221,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, react, notifyTyping };
 };

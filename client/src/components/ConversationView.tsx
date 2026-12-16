@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, SmilePlus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -17,6 +17,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { REACTION_EMOJIS, groupReactions } from '~/utils/reactions';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, react, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -36,6 +37,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+
+	// ---- Reactions: hover (or long-press / right-click) a bubble, pick an emoji ----
+	const [pickerFor, setPickerFor] = useState<string | null>(null);
+	const longPressTimer = useRef<ReturnType<typeof setTimeout>>();
+	useEffect(() => setPickerFor(null), [chat._id]);
+	useEffect(() => {
+		if (!pickerFor) return;
+		const onPointerDown = (e: PointerEvent) => {
+			if (!(e.target as HTMLElement).closest('[data-reaction-ui]')) setPickerFor(null);
+		};
+		const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setPickerFor(null);
+		document.addEventListener('pointerdown', onPointerDown);
+		document.addEventListener('keydown', onKey);
+		return () => {
+			document.removeEventListener('pointerdown', onPointerDown);
+			document.removeEventListener('keydown', onKey);
+		};
+	}, [pickerFor]);
+	// Picking the emoji I already used takes my reaction back; any other emoji replaces it.
+	const pickReaction = (messageId: string, myEmoji: string | undefined, emoji: string) => {
+		setPickerFor(null);
+		react(messageId, myEmoji === emoji ? null : emoji);
+	};
+	const startLongPress = (messageId: string) => (e: React.PointerEvent) => {
+		if ((e.target as HTMLElement).closest('a,button')) return;
+		clearTimeout(longPressTimer.current);
+		longPressTimer.current = setTimeout(() => setPickerFor(messageId), 450);
+	};
+	const cancelLongPress = () => clearTimeout(longPressTimer.current);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -281,13 +311,72 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const reactionGroups = groupReactions(msg.reactions, user?._id ?? '');
+							const myEmoji = msg.reactions?.find((r) => r.user === user?._id)?.emoji;
+							// A message that has not reached the server yet has nothing to react to
+							const canReact = msg.status !== 'sending' && msg.status !== 'failed';
+							const pickerOpen = pickerFor === msg._id;
+							const reactButton = canReact ? (
+								<button
+									type='button'
+									data-reaction-ui
+									aria-label='React to message'
+									aria-expanded={pickerOpen}
+									onClick={() => setPickerFor(pickerOpen ? null : msg._id)}
+									className={`shrink-0 rounded-full border border-purple-100 bg-white p-1.5 text-purple-700 shadow-sm transition hover:bg-purple-50 ${
+										pickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-70'
+									}`}
+								>
+									<SmilePlus className='h-4 w-4' />
+								</button>
+							) : null;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
+								<div className={`group flex items-center gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									{isUserMessage && reactButton}
+									<div className={`relative flex max-w-[85%] flex-col lg:max-w-2xl ${isUserMessage ? 'items-end' : 'items-start'}`}>
+										{pickerOpen && (
+											<div
+												data-reaction-ui
+												role='menu'
+												aria-label='Choose a reaction'
+												className={`absolute z-30 flex items-center gap-0.5 rounded-full border border-purple-100 bg-white p-1 shadow-lg duration-150 animate-in fade-in zoom-in-95 ${
+													msgIndex === 0 ? 'top-full mt-1' : 'bottom-full mb-1'
+												} ${isUserMessage ? 'right-0' : 'left-0'}`}
+											>
+												{REACTION_EMOJIS.map((emoji) => (
+													<button
+														key={emoji}
+														type='button'
+														role='menuitem'
+														aria-label={`React with ${emoji}`}
+														aria-pressed={myEmoji === emoji}
+														onClick={() => pickReaction(msg._id, myEmoji, emoji)}
+														className={`flex h-9 w-9 items-center justify-center rounded-full text-lg transition hover:scale-125 hover:bg-purple-50 focus-visible:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
+															myEmoji === emoji ? 'bg-purple-100 ring-1 ring-purple-300' : ''
+														}`}
+													>
+														{emoji}
+													</button>
+												))}
+											</div>
+										)}
+										<div
+											onPointerDown={canReact ? startLongPress(msg._id) : undefined}
+											onPointerUp={cancelLongPress}
+											onPointerLeave={cancelLongPress}
+											onPointerMove={cancelLongPress}
+											onContextMenu={
+												canReact
+													? (e) => {
+														e.preventDefault();
+														setPickerFor(msg._id);
+													}
+													: undefined
+											}
+											className={`relative w-fit max-w-full rounded-xl border px-4 py-3 shadow-sm [-webkit-touch-callout:none] ${
+												isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
 											(isUserMessage ? (
@@ -324,7 +413,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
+										</div>
+										{reactionGroups.length > 0 && (
+											<div className='relative z-10 mx-2 -mt-2.5 flex items-center gap-1' data-reaction-ui>
+												{reactionGroups.map((g) => (
+													<button
+														key={g.emoji}
+														type='button'
+														aria-pressed={g.mine}
+														aria-label={`${g.emoji} ${g.count} reaction${g.count > 1 ? 's' : ''}${g.mine ? ', including yours. Tap to remove' : '. Tap to react'}`}
+														onClick={() => pickReaction(msg._id, myEmoji, g.emoji)}
+														className={`flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs shadow-sm transition hover:scale-105 ${
+															g.mine ? 'border-purple-300 bg-purple-100 font-semibold text-purple-900' : 'border-gray-200 bg-white text-gray-700'
+														}`}
+													>
+														<span className='text-sm leading-none'>{g.emoji}</span>
+														<span>{g.count}</span>
+													</button>
+												))}
+											</div>
+										)}
 									</div>
+									{!isUserMessage && reactButton}
 								</div>
 							);
 						})}
