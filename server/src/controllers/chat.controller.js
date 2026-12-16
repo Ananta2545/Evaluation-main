@@ -5,9 +5,11 @@ const User = require('../models/user.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { isId, requireChatFor, otherParticipant } = require('../utils/chatAccess');
-const { isOnline } = require('../socket/realtime');
+const { isOnline, emitToUser } = require('../socket/realtime');
 
 const partnerFields = 'name avatarUrl about lastSeenAt';
+
+const hasUser = (list = [], userId) => list.some((id) => String(id) === String(userId));
 
 const withPartner = (chat, viewerId, extra = {}) => {
 	const partner = chat.participants.find((p) => String(p._id) !== String(viewerId));
@@ -16,6 +18,9 @@ const withPartner = (chat, viewerId, extra = {}) => {
 		partner: partner ? { ...partner.toJSON(), online: isOnline(partner._id) } : null,
 		lastActivityAt: chat.lastActivityAt,
 		createdAt: chat.createdAt,
+		isPinned: hasUser(chat.pinnedBy, viewerId),
+		isMuted: hasUser(chat.mutedBy, viewerId),
+		isArchived: hasUser(chat.archivedBy, viewerId),
 		...extra,
 	};
 };
@@ -60,7 +65,7 @@ const listChats = asyncHandler(async (req, res) => {
 					content: { $first: '$content' },
 					hasAttachments: { $first: { $gt: [{ $size: { $ifNull: ['$attachments', []] } }, 0] } },
 					messageId: { $first: '$_id' },
-				senderId: { $first: '$sender' },
+					senderId: { $first: '$sender' },
 					status: { $first: '$status' },
 					createdAt: { $first: '$createdAt' },
 				},
@@ -95,4 +100,31 @@ const getChat = asyncHandler(async (req, res) => {
 	res.json({ success: true, chat: withPartner(chat, req.user._id) });
 });
 
-module.exports = { accessChat, listChats, getChat, otherParticipant };
+// PATCH /api/chats/:chatId/preferences: update per-user pin, mute, or archive state
+const updateChatPreferences = asyncHandler(async (req, res) => {
+	const chat = await requireChatFor(req.params.chatId, req.user._id);
+	const { pinned, muted, archived } = req.body || {};
+	const updates = [
+		['pinned', pinned, 'pinnedBy'],
+		['muted', muted, 'mutedBy'],
+		['archived', archived, 'archivedBy'],
+	];
+
+	for (const [, val, field] of updates) {
+		if (val === undefined) continue;
+		if (typeof val !== 'boolean') throw new HttpError(400, `${field} must be a boolean`);
+		if (val) {
+			chat[field] = [...new Set([...(chat[field] || []).map(String), String(req.user._id)])];
+		} else {
+			chat[field] = (chat[field] || []).filter((id) => String(id) !== String(req.user._id));
+		}
+	}
+
+	await chat.save();
+	await chat.populate('participants', partnerFields);
+	const formatted = withPartner(chat, req.user._id);
+	emitToUser(req.user._id, 'chat_preferences_updated', { chatId: formatted._id, chat: formatted });
+	res.json({ success: true, chat: formatted });
+});
+
+module.exports = { accessChat, listChats, getChat, updateChatPreferences, otherParticipant };

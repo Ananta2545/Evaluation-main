@@ -11,6 +11,19 @@ const chatSchema = new Schema(
 		pairKey: { type: String, required: true, unique: true },
 		// Bumped on every new message: the chat list is sorted by it
 		lastActivityAt: { type: Date, default: Date.now },
+		// Per-user preferences: only returned for the current viewer, never exposed to the other participant
+		pinnedBy: {
+			type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+			default: [],
+		},
+		mutedBy: {
+			type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+			default: [],
+		},
+		archivedBy: {
+			type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+			default: [],
+		},
 	},
 	{ timestamps: true }
 );

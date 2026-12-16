@@ -21,6 +21,7 @@ router.get('/users', isLoggedIn, users.searchUsers);
 router.get('/chats', isLoggedIn, chats.listChats);
 router.post('/chats', isLoggedIn, chats.accessChat);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
+router.patch('/chats/:chatId/preferences', isLoggedIn, chats.updateChatPreferences);
 
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
