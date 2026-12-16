@@ -4,19 +4,35 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { Message, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
+import {
+	enqueueOutbox,
+	OUTBOX_CHANGE_EVENT,
+	readOutbox,
+	removeOutboxEntry,
+	setOutboxFailed,
+	type OutboxEntry,
+} from '~/lib/outbox';
 import { toast } from 'sonner';
-
-const SEND_TIMEOUT_MS = 10_000;
-
-type Pending = { text: string };
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
  *
- * Sending: the message is shown at once as "sending" with an id made in the browser. The server saves it with the same
- * id and answers with `messageSent` ("sent"). No answer in 10 s -> "failed", and the retry button sends the same id again
- * (the server stores a message id only once, so a retry can never duplicate it).
+ * Sending: the message is shown at once as "sending" with an id made in the browser, and is written to the durable
+ * outbox before anything goes on the socket. `useOutboxSync` sends queued entries in order whenever the connection is
+ * available (including after a reload or a reconnect), resending the same id if an ack was lost. The server stores a
+ * message id only once, so a retry can never duplicate it.
  */
+const toOutboxMessage = (entry: OutboxEntry, me: string): Message => ({
+	_id: entry._id,
+	chat: entry.chatId,
+	sender: me,
+	content: entry.content,
+	status: entry.failed ? 'failed' : 'sending',
+	createdAt: entry.createdAt,
+});
+
+const outboxForChat = (userId: string, chatId: string) => readOutbox(userId).filter((entry) => entry.chatId === chatId);
+
 export const useConversation = (chatId: string) => {
 	const { user } = useAuth();
 	const { socket } = useSocket();
@@ -24,15 +40,10 @@ export const useConversation = (chatId: string) => {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const [partnerTyping, setPartnerTyping] = useState(false);
-	const pending = useRef(new Map<string, Pending>());
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
 	const me = user?._id ?? '';
-
-	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
-		setMessages((prev) => prev.map((m) => (m._id === id && (!onlyIf || onlyIf.includes(m.status)) ? { ...m, status } : m)));
-	}, []);
 
 	/** Tells the server that I have seen the partner's messages that are not yet "read" */
 	const reportRead = useCallback(
@@ -43,19 +54,27 @@ export const useConversation = (chatId: string) => {
 		[socket, chatId, me]
 	);
 
-	// Loads the latest page. Messages still being sent stay in the list.
+	// Loads the latest page. Anything already on screen stays (a message can arrive while this request is in flight).
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
-		reportRead(data.messages);
-	}, [chatId, reportRead]);
+		const incoming = data.messages as Message[];
+		if (me) {
+			const confirmed = new Set(incoming.map((m) => String(m._id)));
+			for (const entry of readOutbox(me)) {
+				if (confirmed.has(entry._id)) removeOutboxEntry(me, entry._id);
+			}
+		}
+		setMessages((prev) => mergeMessages(incoming, prev));
+		reportRead(incoming);
+	}, [chatId, reportRead, me]);
 
 	useEffect(() => {
 		let cancelled = false;
 		setLoading(true);
 		setError(null);
-		setMessages([]);
 		setPartnerTyping(false);
+		// Keep queued messages on screen even if the page is reloaded while offline and loading fails.
+		setMessages(me ? outboxForChat(me, chatId).map((entry) => toOutboxMessage(entry, me)) : []);
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
 			.finally(() => !cancelled && setLoading(false));
@@ -63,15 +82,35 @@ export const useConversation = (chatId: string) => {
 			cancelled = true;
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [chatId, !!socket]);
+	}, [chatId, !!socket, me]);
+
+	// Reflect outbox state changes: a server rejection turns "sending" into "failed", and retry turns it back.
+	useEffect(() => {
+		if (!me) return;
+		const sync = () => {
+			const queued = new Map(
+				outboxForChat(me, chatId).map((entry) => [entry._id, entry.failed ? ('failed' as const) : ('sending' as const)])
+			);
+			setMessages((prev) =>
+				prev.map((m) => {
+					const status = queued.get(m._id);
+					if (!status || status === m.status || (m.status !== 'sending' && m.status !== 'failed')) return m;
+					return { ...m, status };
+				})
+			);
+		};
+		sync();
+		window.addEventListener(OUTBOX_CHANGE_EVENT, sync);
+		return () => window.removeEventListener(OUTBOX_CHANGE_EVENT, sync);
+	}, [me, chatId]);
 
 	// After a lost connection comes back, fetch what was missed meanwhile
 	useEffect(() => {
 		if (!socket) return;
-		const onReconnect = () => load().catch(() => {});
-		socket.io.on('reconnect', onReconnect);
+		const onConnect = () => load().catch(() => {});
+		socket.on('connect', onConnect);
 		return () => {
-			socket.io.off('reconnect', onReconnect);
+			socket.off('connect', onConnect);
 		};
 	}, [socket, load]);
 
@@ -83,8 +122,9 @@ export const useConversation = (chatId: string) => {
 	}, [reportRead]);
 
 	useSocketEvent<Message>('messageSent', (msg) => {
+		// The server has this message (ack may have been lost, or another tab sent it): it no longer needs queuing.
+		if (me && msg.sender === me) removeOutboxEntry(me, msg._id);
 		if (msg.chat !== chatId) return;
-		pending.current.delete(msg._id);
 		setMessages((prev) => mergeMessages(prev, [msg]));
 	});
 
@@ -107,16 +147,6 @@ export const useConversation = (chatId: string) => {
 	});
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
-
-	const emitText = useCallback(
-		(id: string, text: string) => {
-			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
-				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
-			});
-		},
-		[socket, chatId, setStatus]
-	);
 
 	// Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
@@ -153,25 +183,23 @@ export const useConversation = (chatId: string) => {
 	const send = useCallback(
 		(text: string) => {
 			const content = text.trim();
-			if (!content) return;
-			const id = makeMessageId();
-			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
-			pending.current.set(id, { text: content });
-			emitText(id, content);
+			if (!content || !me) return;
 			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
+			const id = makeMessageId();
+			const createdAt = new Date().toISOString();
+			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt }]));
+			// Persist before the socket sees it; the outbox hook drains it now or when the connection is back.
+			enqueueOutbox(me, { _id: id, chatId, content, createdAt });
 		},
-		[chatId, me, socket, emitText]
+		[chatId, me, socket]
 	);
 
 	const retry = useCallback(
 		(id: string) => {
-			const p = pending.current.get(id);
-			if (!p) return;
-			setStatus(id, 'sending');
-			emitText(id, p.text);
+			if (me) setOutboxFailed(me, id, false);
 		},
-		[setStatus, emitText]
+		[me]
 	);
 
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key

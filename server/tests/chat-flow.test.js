@@ -136,3 +136,48 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+test('concurrent retries with the same client-made id store and notify the receiver once', async () => {
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const id = '65f000000000000000000003';
+	let received = 0;
+	const onReceived = (m) => {
+		if (m._id === id) received += 1;
+	};
+	b.on('newMessageReceived', onReceived);
+
+	const send = (message) => new Promise((r) => a.emit('newMessage', { chatId, message, _id: id }, r));
+	const [ack1, ack2] = await Promise.all([send('race one'), send('race two')]);
+	assert.equal(ack1.ok && ack2.ok, true);
+
+	await new Promise((r) => setTimeout(r, 150));
+	b.off('newMessageReceived', onReceived);
+	assert.equal(received, 1);
+	const { body } = await t.api('GET', `/messages/${chatId}`, { token: ann.token });
+	assert.equal(body.messages.filter((m) => m._id === id).length, 1);
+});
+
+test('an outbox resend after a dropped connection stores the message once', async () => {
+	const b = await t.socketFor(bob.token);
+	const id = '65f000000000000000000004';
+	let received = 0;
+	const onReceived = (m) => {
+		if (m._id === id) received += 1;
+	};
+	b.on('newMessageReceived', onReceived);
+
+	const first = await t.socketFor(ann.token);
+	first.emit('newMessage', { chatId, message: 'sent through a drop', _id: id });
+	first.close();
+	await new Promise((r) => setTimeout(r, 150));
+
+	const second = await t.socketFor(ann.token);
+	const ack = await new Promise((r) => second.emit('newMessage', { chatId, message: 'sent through a drop', _id: id }, r));
+	assert.equal(ack.ok, true);
+
+	await new Promise((r) => setTimeout(r, 150));
+	b.off('newMessageReceived', onReceived);
+	assert.equal(received, 1);
+	const { body } = await t.api('GET', `/messages/${chatId}`, { token: ann.token });
+	assert.equal(body.messages.filter((m) => m._id === id).length, 1);
+});
