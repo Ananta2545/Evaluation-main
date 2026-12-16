@@ -23,7 +23,7 @@ You need **Node 20 or newer**. Then:
 
 ```bash
 npm install
-npm run dev:memory     # no database to install: an in-memory MongoDB, already seeded with demo people
+npm run dev:memory     # in-memory MongoDB, demo people and a 500-message Asha–Ben conversation
 ```
 
 Open <http://localhost:5173>. Log in as `asha@example.com` in one window and `ben@example.com` in a private window
@@ -34,6 +34,7 @@ Data from `dev:memory` disappears when you stop it. To keep it, use a real Mongo
 
 ```bash
 npm run seed           # optional demo data
+npm run seed:demo-history  # optional 500-message Asha–Ben history for an existing dev database
 npm run dev            # server on :5050, web app on :5173
 ```
 

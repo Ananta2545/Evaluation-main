@@ -26,9 +26,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, loadingOlder, hasMore, error, olderError, partnerTyping, send, sendFiles, retry, loadOlder, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const scrollAnchor = useRef<{ element: HTMLElement; top: number } | null>(null);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -37,13 +38,36 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
+	useLayoutEffect(() => {
+		scrollAnchor.current = null;
+		stickToBottom.current = true;
+	}, [chat._id]);
+
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
+		if (scrollAnchor.current) {
+			const anchor = scrollAnchor.current;
+			if (anchor.element.isConnected) {
+				const top = anchor.element.getBoundingClientRect().top - el.getBoundingClientRect().top;
+				el.scrollTop += top - anchor.top;
+			}
+			if (!loadingOlder) scrollAnchor.current = null;
+			stickToBottom.current = false;
+			return;
+		}
 		const last = messages[messages.length - 1];
 		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
-	}, [messages, uploads, partnerTyping, loading, user?._id]);
+	}, [messages, uploads, partnerTyping, loading, loadingOlder, user?._id]);
+
+	const loadPreviousPage = () => {
+		const el = bottomRef.current;
+		if (!el || loadingOlder || !hasMore) return;
+		const firstVisible = Array.from(el.querySelectorAll<HTMLElement>('[data-message-id]')).find((item) => item.getBoundingClientRect().bottom > el.getBoundingClientRect().top);
+		if (firstVisible) scrollAnchor.current = { element: firstVisible, top: firstVisible.getBoundingClientRect().top - el.getBoundingClientRect().top };
+		void loadOlder();
+	};
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -246,6 +270,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					if (el.scrollTop <= 24 && hasMore && !loadingOlder) loadPreviousPage();
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -270,6 +295,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 				{!loading ? (
 					<>
+						{loadingOlder && (
+							<div className='flex items-center justify-center gap-2 py-1 text-xs text-gray-500' role='status'>
+								<LoaderCircle className='h-4 w-4 animate-spin text-[#641368]' />
+								<span>Loading older messages…</span>
+							</div>
+						)}
+						{olderError && !loadingOlder && (
+							<div className='flex justify-center'>
+								<button type='button' onClick={loadPreviousPage} className='rounded-lg bg-white px-3 py-1.5 text-xs text-red-600 shadow-sm'>
+									{olderError}. Tap to retry.
+								</button>
+							</div>
+						)}
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
 						{!error && messages.length === 0 && uploads.length === 0 && (
 							<div className='flex justify-center'>
@@ -282,7 +320,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div data-message-id={msg._id} className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
 										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'

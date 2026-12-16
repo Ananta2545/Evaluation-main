@@ -22,12 +22,19 @@ export const useConversation = (chatId: string) => {
 	const { socket } = useSocket();
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [loading, setLoading] = useState(true);
+	const [loadingOlder, setLoadingOlder] = useState(false);
+	const [hasMore, setHasMore] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [olderError, setOlderError] = useState<string | null>(null);
 	const [partnerTyping, setPartnerTyping] = useState(false);
 	const pending = useRef(new Map<string, Pending>());
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
+	const activeChatId = useRef(chatId);
+	activeChatId.current = chatId;
+	const oldestMessageId = useRef<string | null>(null);
+	const loadingOlderRef = useRef(false);
 	const me = user?._id ?? '';
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
@@ -46,14 +53,53 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
+		if (activeChatId.current !== chatId) return;
+		if (!oldestMessageId.current) {
+			if (data.messages.length) oldestMessageId.current = data.messages[0]._id;
+			setHasMore(Boolean(data.hasMore));
+		}
 		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
 
+	const loadOlder = useCallback(async () => {
+		const before = oldestMessageId.current;
+		if (loadingOlderRef.current || !hasMore || !before || activeChatId.current !== chatId) return false;
+
+		loadingOlderRef.current = true;
+		setLoadingOlder(true);
+		setOlderError(null);
+		try {
+			const { data } = await api.get(`/messages/${chatId}?before=${encodeURIComponent(before)}`);
+			if (activeChatId.current !== chatId) return false;
+			const olderMessages = data.messages as Message[];
+			if (olderMessages.length) {
+				oldestMessageId.current = olderMessages[0]._id;
+				setMessages((prev) => mergeMessages(olderMessages, prev));
+				reportRead(olderMessages);
+			}
+			setHasMore(Boolean(data.hasMore) && olderMessages.length > 0);
+			return olderMessages.length > 0;
+		} catch (err) {
+			if (activeChatId.current === chatId) setOlderError(errorMessage(err, 'Could not load older messages'));
+			return false;
+		} finally {
+			if (activeChatId.current === chatId) {
+				loadingOlderRef.current = false;
+				setLoadingOlder(false);
+			}
+		}
+	}, [chatId, hasMore, reportRead]);
+
 	useEffect(() => {
 		let cancelled = false;
 		setLoading(true);
+		setLoadingOlder(false);
+		loadingOlderRef.current = false;
+		oldestMessageId.current = null;
+		setHasMore(false);
 		setError(null);
+		setOlderError(null);
 		setMessages([]);
 		setPartnerTyping(false);
 		load()
@@ -191,5 +237,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, loadingOlder, hasMore, error, olderError, partnerTyping, send, sendFiles, retry, loadOlder, notifyTyping };
 };
