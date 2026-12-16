@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from "lucide-react";
+import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   MdArrowBack,
@@ -38,7 +38,7 @@ import { useAuth } from "~/context/AuthContext";
 import { useSocket } from "~/context/SocketContext";
 import { useConversation } from "~/hooks/useConversation";
 import { fileUrl } from "~/lib/api";
-import type { ChatSummary } from "~/types";
+import type { ChatSummary, Message } from "~/types";
 import { fileFormat } from "~/utils/files";
 import { formatClock } from "~/utils/format";
 
@@ -70,14 +70,24 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     prevHeight: number;
     prevTop: number;
   } | null>(null);
+  const prevMessagesRef = useRef<Message[]>([]);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLInputElement>(null);
   const [newMessage, setNewMessage] = useState("");
+  const [newMessageCount, setNewMessageCount] = useState(0);
   const partner = chat.partner;
   const online =
     !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+
+  const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
+    const el = bottomRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    stickToBottom.current = true;
+    setNewMessageCount(0);
+  };
 
   // Follow new messages, unless the reader scrolled up (their own messages always scroll down).
   // When older messages are prepended, keep the reader's position anchored instead of jumping.
@@ -100,9 +110,39 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
       return;
     }
     const last = messages[messages.length - 1];
-    if (stickToBottom.current || last?.sender === user?._id)
+    if (stickToBottom.current || last?.sender === user?._id) {
       el.scrollTop = el.scrollHeight;
+      stickToBottom.current = true;
+      setNewMessageCount((count) => (count === 0 ? count : 0));
+    }
   }, [messages, uploads, partnerTyping, loading, loadingOlder, user?._id]);
+
+  // Count new messages that arrived while the reader is scrolled up (own messages don't count).
+  useEffect(() => {
+    const prev = prevMessagesRef.current;
+    prevMessagesRef.current = messages;
+    if (loading || prev.length === 0) return;
+    if (messages.length <= prev.length) return;
+
+    const prevLastId = prev[prev.length - 1]?._id;
+    const newLastId = messages[messages.length - 1]?._id;
+    const prevFirstId = prev[0]?._id;
+    const newFirstId = messages[0]?._id;
+    // Older page prepended at the top: not "new" incoming messages.
+    if (prevLastId === newLastId && prevFirstId !== newFirstId) return;
+
+    const prevIds = new Set(prev.map((m) => m._id));
+    const incoming = messages.filter(
+      (m) => !prevIds.has(m._id) && m.sender !== user?._id,
+    );
+    if (incoming.length === 0) return;
+
+    if (stickToBottom.current) {
+      setNewMessageCount(0);
+      return;
+    }
+    setNewMessageCount((count) => count + incoming.length);
+  }, [messages, loading, user?._id]);
 
   // ---- Voice notes ----
   // Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -351,31 +391,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
         </div>
       </div>
 
-      <div
-        className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4"
-        ref={bottomRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stickToBottom.current =
-            el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-          if (
-            el.scrollTop < 80 &&
-            hasMore &&
-            !loadingOlder &&
-            !loading &&
-            messages.length > 0
-          ) {
-            prependAnchorRef.current = {
-              prevHeight: el.scrollHeight,
-              prevTop: el.scrollTop,
-            };
-            void loadOlder().then((added) => {
-              if (!added) prependAnchorRef.current = null;
-            });
-          }
-        }}
-        style={{ scrollbarWidth: "thin", scrollbarColor: "#641368 #f3e8ff" }}
-      >
+      <div className="relative min-h-0 flex-1">
+        <div
+          className="h-full space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4"
+          ref={bottomRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stickToBottom.current =
+              el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+            if (stickToBottom.current) setNewMessageCount(0);
+            if (
+              el.scrollTop < 80 &&
+              hasMore &&
+              !loadingOlder &&
+              !loading &&
+              messages.length > 0
+            ) {
+              prependAnchorRef.current = {
+                prevHeight: el.scrollHeight,
+                prevTop: el.scrollTop,
+              };
+              void loadOlder().then((added) => {
+                if (!added) prependAnchorRef.current = null;
+              });
+            }
+          }}
+          style={{ scrollbarWidth: "thin", scrollbarColor: "#641368 #f3e8ff" }}
+        >
         <style
           dangerouslySetInnerHTML={{
             __html: `
@@ -539,6 +581,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
               </div>
             ))}
           </div>
+        )}
+        </div>
+
+        {newMessageCount > 0 && (
+          <button
+            type="button"
+            aria-label="Scroll to latest messages"
+            onClick={() => scrollToBottom("smooth")}
+            className="absolute bottom-4 right-4 z-10 flex items-center gap-1.5 rounded-full bg-[#641368] px-3 py-2 text-sm font-medium text-white shadow-lg transition hover:bg-[#7a1a7e]"
+          >
+            <ChevronDown className="h-4 w-4" />
+            <span>{newMessageCount} new</span>
+          </button>
         )}
       </div>
 
