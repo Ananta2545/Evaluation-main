@@ -16,7 +16,7 @@ import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
-import { formatClock } from '~/utils/format';
+import { formatClock, formatLastSeen } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -25,7 +25,7 @@ const personPic = '/assets/person.jpg';
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
-	const { onlineUsers } = useSocket();
+	const { presence } = useSocket();
 	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
@@ -34,8 +34,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [, setMinuteTick] = useState(0);
 	const partner = chat.partner;
-	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+	const livePresence = partner ? presence[partner._id] : undefined;
+	const online = !!partner && (livePresence ? livePresence.online : !!partner.online);
+	const lastSeenAt = livePresence?.lastSeenAt ?? partner?.lastSeenAt;
+	const lastSeenText = !online ? formatLastSeen(lastSeenAt) : '';
+
+	// Re-evaluate "today" vs "yesterday" if the chat stays open across midnight
+	useEffect(() => {
+		if (online || !lastSeenAt) return;
+		const id = setInterval(() => setMinuteTick((n) => n + 1), 60_000);
+		return () => clearInterval(id);
+	}, [online, lastSeenAt]);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -234,7 +245,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						/>
 						<div className='flex min-w-0 flex-1 flex-col'>
 							<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
-							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+							<span className='h-4 truncate text-xs text-gray-500' title={!partnerTyping && !online ? lastSeenText || undefined : undefined}>
+								{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : lastSeenText}
+							</span>
 						</div>
 					</div>
 				</div>
