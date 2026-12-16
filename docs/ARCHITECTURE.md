@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), reactions (`{ user, emoji }[]`), reactionVersion |
 
 ## Sending a message
 
@@ -56,6 +56,7 @@ Client → server
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
+| `reactToMessage` | `{ chatId, messageId, emoji }` + ack `{ ok, reactions?, version?, error? }` | `emoji: null` removes my reaction; allowed: 👍 ❤️ 😂 😮 😢 🙏. One reaction per person per message. |
 
 Server → client
 
@@ -67,6 +68,7 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `messageReactions` | `{ chatId, messageId, reactions, version }` | both people in the chat; `version` increases on every change so clients ignore out-of-order updates |
 
 ## REST API
 
@@ -87,11 +89,12 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 
 - `useChatInbox(openChatId)` owns the chat list (React Query cache key `['chats']`) and updates it from socket events, so the list
   and the badges stay right without refetching. It also sends `message_delivered` / `messages_read`.
-- `useConversation(chatId)` owns the messages of the open chat: loading, sending, retry, ticks, typing.
+- `useConversation(chatId)` owns the messages of the open chat: loading, sending, retry, ticks, typing and reactions
+  (optimistic tap, rollback of only my reaction on failure, live `messageReactions` updates).
 - The page (`ChatsPage`) shows the list and the open chat side by side on desktop and one at a time on a phone.
 
 ## Where to hook in
 
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
-- Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
+- Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat. Reactions are implemented in `setReaction` (`messageService.js`), `reactToMessage` (`socket/index.js`) and `MessageReactions.tsx`.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
