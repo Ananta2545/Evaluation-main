@@ -106,6 +106,30 @@ test('messages come in pages, oldest first, with a "before" cursor', async () =>
 	assert.deepEqual(page2.messages.map((m) => m.content), ['twice', 'm1', 'm2']);
 });
 
+test('older pages walk back to the first message, each message once, until hasMore is false', async () => {
+	const all = (await t.api('GET', `/messages/${chatId}?limit=100`, { token: bob.token })).body;
+	assert.equal(all.hasMore, false);
+	const seen = [];
+	let cursor = '';
+	for (let i = 0; i < 20; i++) {
+		const page = (await t.api('GET', `/messages/${chatId}?limit=2${cursor && `&before=${cursor}`}`, { token: bob.token })).body;
+		seen.unshift(...page.messages.map((m) => m._id));
+		if (!page.hasMore) break;
+		cursor = page.messages[0]._id;
+	}
+	assert.deepEqual(seen, all.messages.map((m) => m._id));
+	// an outsider cannot page through it either
+	assert.equal((await t.api('GET', `/messages/${chatId}?before=${all.messages[1]._id}`, { token: cat.token })).status, 404);
+});
+
+test('a "before" cursor from another chat is refused', async () => {
+	const otherChatId = (await t.api('POST', '/chats', { token: ann.token, body: { userId: cat.user._id } })).body.chat._id;
+	const a = await t.socketFor(ann.token);
+	const id = '65f000000000000000000003';
+	await new Promise((r) => a.emit('newMessage', { chatId: otherChatId, message: 'hi Cat', _id: id }, r));
+	assert.equal((await t.api('GET', `/messages/${chatId}?before=${id}`, { token: ann.token })).status, 400);
+});
+
 test('typing is passed to the other person only', async () => {
 	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
 	const typing = t.waitFor(b, 'typing');

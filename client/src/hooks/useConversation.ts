@@ -24,6 +24,9 @@ export const useConversation = (chatId: string) => {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const [partnerTyping, setPartnerTyping] = useState(false);
+	const [hasMore, setHasMore] = useState(false);
+	const [loadingOlder, setLoadingOlder] = useState(false);
+	const loadingOlderRef = useRef(false);
 	const pending = useRef(new Map<string, Pending>());
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
@@ -43,11 +46,13 @@ export const useConversation = (chatId: string) => {
 		[socket, chatId, me]
 	);
 
-	// Loads the latest page. Messages still being sent stay in the list.
+	// Loads the latest page into the list. What is already there stays (older pages, messages still being sent), so a
+	// reconnect does not throw away the history the reader scrolled back to. Returns whether older messages exist.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
+		setMessages((prev) => mergeMessages(prev, data.messages as Message[]));
 		reportRead(data.messages);
+		return data.hasMore as boolean;
 	}, [chatId, reportRead]);
 
 	useEffect(() => {
@@ -55,8 +60,10 @@ export const useConversation = (chatId: string) => {
 		setLoading(true);
 		setError(null);
 		setMessages([]);
+		setHasMore(false);
 		setPartnerTyping(false);
 		load()
+			.then((more) => !cancelled && setHasMore(more))
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
 			.finally(() => !cancelled && setLoading(false));
 		return () => {
@@ -64,6 +71,26 @@ export const useConversation = (chatId: string) => {
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [chatId, !!socket]);
+
+	// The page before the oldest message the server has (not one still being sent). The ref, not the state, blocks a second
+	// request while one is on its way: scroll events come faster than React re-renders.
+	const loadOlder = useCallback(async () => {
+		const oldest = messagesRef.current.find((m) => m.status !== 'sending' && m.status !== 'failed');
+		if (!hasMore || !oldest || loadingOlderRef.current) return;
+		loadingOlderRef.current = true;
+		setLoadingOlder(true);
+		try {
+			const { data } = await api.get(`/messages/${chatId}`, { params: { before: oldest._id } });
+			setMessages((prev) => mergeMessages(prev, data.messages as Message[]));
+			setHasMore(data.hasMore);
+			reportRead(data.messages);
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not load older messages'));
+		} finally {
+			loadingOlderRef.current = false;
+			setLoadingOlder(false);
+		}
+	}, [chatId, hasMore, reportRead]);
 
 	// After a lost connection comes back, fetch what was missed meanwhile
 	useEffect(() => {
@@ -191,5 +218,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, hasMore, loadingOlder, loadOlder, send, sendFiles, retry, notifyTyping };
 };

@@ -19,6 +19,8 @@ import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
+/** How close to the top (px) the reader scrolls before the previous page is loaded */
+const LOAD_OLDER_AT_PX = 100;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
@@ -26,9 +28,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, hasMore, loadingOlder, loadOlder, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	// Where the reader was when an older page was asked for, so the view stays put when that page is added above
+	const olderAnchor = useRef<{ scrollHeight: number; scrollTop: number; firstId?: string } | null>(null);
+	const lastMessageId = useRef<string>();
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -37,12 +42,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	// Follow new messages, unless the reader scrolled up (a new message of their own always scrolls down).
+	// An older page added above moves the content down by its height: scroll down by the same amount, before paint.
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
+		const anchor = olderAnchor.current;
+		if (anchor && messages[0]?._id !== anchor.firstId) {
+			olderAnchor.current = null;
+			el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
+		} else {
+			const ownNewMessage = last?.sender === user?._id && last?._id !== lastMessageId.current;
+			if (stickToBottom.current || ownNewMessage) el.scrollTop = el.scrollHeight;
+		}
+		lastMessageId.current = last?._id;
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
 
 	// ---- Voice notes ----
@@ -246,6 +260,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					if (el.scrollTop < LOAD_OLDER_AT_PX && hasMore && !loadingOlder) {
+						olderAnchor.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, firstId: messages[0]?._id };
+						loadOlder();
+					}
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -270,6 +288,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 				{!loading ? (
 					<>
+						{/* Kept while there is older history, so showing the spinner moves nothing */}
+						{hasMore && (
+							<div className='flex h-8 items-center justify-center'>
+								{loadingOlder && <LoaderCircle role='status' aria-label='Loading older messages' className='h-5 w-5 animate-spin text-[#641368]' />}
+							</div>
+						)}
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
 						{!error && messages.length === 0 && uploads.length === 0 && (
 							<div className='flex justify-center'>
