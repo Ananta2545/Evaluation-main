@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
-const { toMessageDto } = require('../utils/messageDto');
+const { toMessageDto, toReactionsDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
 
@@ -57,4 +57,27 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Sets (or, with `emoji` null, removes) `userId`'s reaction on a message of `chat`, then tells both people.
+ *  - one reaction per person: the old one is dropped and the new one added in a single update, so two quick taps
+ *    (or two tabs) can never leave two reactions from the same person
+ *  - both people's apps get `messageReactions` with the full list, so every open app shows the same thing
+ * Returns the new list, or null if the message is not in this chat.
+ */
+const setReaction = async ({ chat, userId, messageId, emoji }) => {
+	const user = new mongoose.Types.ObjectId(String(userId));
+	const others = { $filter: { input: '$reactions', cond: { $ne: ['$$this.user', user] } } };
+	const message = await Message.findOneAndUpdate(
+		{ _id: messageId, chat: chat._id },
+		[{ $set: { reactions: emoji ? { $concatArrays: [others, [{ user, emoji }]] } : others } }],
+		{ new: true, projection: { reactions: 1 } }
+	).lean();
+	if (!message) return null;
+
+	const reactions = toReactionsDto(message.reactions);
+	const payload = { chatId: String(chat._id), messageId: String(message._id), reactions };
+	chat.participants.forEach((p) => emitToUser(p, 'messageReactions', payload));
+	return reactions;
+};
+
+module.exports = { createMessage, advanceStatus, setReaction, isOnline };

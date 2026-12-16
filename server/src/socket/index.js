@@ -3,9 +3,10 @@ const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
-const { findChatFor, otherParticipant } = require('../utils/chatAccess');
+const { isId, findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { REACTION_EMOJIS } = require('../models/message.model');
+const { createMessage, advanceStatus, setReaction } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -20,11 +21,13 @@ const partnerIdsOf = async (userId) => {
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
+ *   reactToMessage { chatId, messageId, emoji }  set my reaction (emoji null removes it); ack { ok, reactions? , error? }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
+ *   messageReactions { chatId, messageId, reactions }  a message's reactions changed (to both people)
  */
 const setupSocket = (httpServer) => {
 	const io = new Server(httpServer, {
@@ -63,6 +66,24 @@ const setupSocket = (httpServer) => {
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
+			}
+		});
+
+		socket.on('reactToMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const emoji = payload.emoji ?? null;
+				if (emoji !== null && !REACTION_EMOJIS.includes(emoji)) return reply({ ok: false, error: 'This reaction is not allowed' });
+				if (!isId(payload.messageId)) return reply({ ok: false, error: 'Invalid message id' });
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				// The message must belong to this chat, so a participant of one chat cannot react in another
+				const reactions = await setReaction({ chat, userId: me, messageId: payload.messageId, emoji });
+				if (!reactions) return reply({ ok: false, error: 'Message not found' });
+				reply({ ok: true, reactions });
+			} catch (err) {
+				console.error('[socket] reactToMessage failed:', err.message);
+				reply({ ok: false, error: 'Could not save the reaction' });
 			}
 		});
 
