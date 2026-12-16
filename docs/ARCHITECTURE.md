@@ -87,7 +87,8 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 
 - `useChatInbox(openChatId)` owns the chat list (React Query cache key `['chats']`) and updates it from socket events, so the list
   and the badges stay right without refetching. It also sends `message_delivered` / `messages_read`.
-- `useConversation(chatId)` owns the messages of the open chat: loading, sending, retry, ticks, typing.
+- `useConversation(chatId)` owns the messages of the open chat: loading the latest page and older pages, sending, retry, ticks, typing.
+  `ConversationView` requests the previous page at the top of the scroll area and anchors the first visible message to preserve position.
 - The page (`ChatsPage`) shows the list and the open chat side by side on desktop and one at a time on a phone.
 
 ## Where to hook in
