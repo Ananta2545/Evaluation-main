@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { ArrowDown, Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -29,6 +29,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const previousMessageIds = useRef<Set<string>>(new Set());
+	const [newMessageCount, setNewMessageCount] = useState(0);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -36,6 +38,32 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+
+	// Count only newly received messages while the reader is away from the bottom.
+	// Seed the id set on initial load/chat changes so history is never counted as new.
+	useEffect(() => {
+		const currentIds = new Set(messages.map((message) => message._id));
+		const previousIds = previousMessageIds.current;
+		if (previousIds.size > 0 && !stickToBottom.current) {
+			const incomingCount = messages.filter((message) => !previousIds.has(message._id) && message.sender !== user?._id).length;
+			if (incomingCount > 0) setNewMessageCount((count) => count + incomingCount);
+		}
+		previousMessageIds.current = currentIds;
+	}, [messages, user?._id]);
+
+	useEffect(() => {
+		previousMessageIds.current = new Set();
+		setNewMessageCount(0);
+		stickToBottom.current = true;
+	}, [chat._id]);
+
+	const scrollToLatest = () => {
+		const el = bottomRef.current;
+		if (!el) return;
+		el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+		stickToBottom.current = true;
+		setNewMessageCount(0);
+	};
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -241,11 +269,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			</div>
 
 			<div
-				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
+				className='relative min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
 				ref={bottomRef}
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					if (stickToBottom.current) setNewMessageCount(0);
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -345,6 +374,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							</div>
 						))}
 					</div>
+				)}
+				{newMessageCount > 0 && (
+					<button
+						type='button'
+						onClick={scrollToLatest}
+						className='sticky bottom-3 left-1/2 z-10 mx-auto -mt-14 flex w-fit items-center gap-2 rounded-full bg-[#641368] px-4 py-2 text-sm font-semibold text-white shadow-lg transition hover:bg-[#7a1a7e] focus:outline-none focus:ring-2 focus:ring-purple-300 focus:ring-offset-2'
+						aria-label={`Scroll to latest messages, ${newMessageCount} new ${newMessageCount === 1 ? 'message' : 'messages'}`}
+					>
+						<ArrowDown className='h-4 w-4' />
+						{newMessageCount} new {newMessageCount === 1 ? 'message' : 'messages'}
+					</button>
 				)}
 			</div>
 
