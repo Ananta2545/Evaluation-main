@@ -33,6 +33,20 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 	return { message, dto };
 };
 
+/** Atomically edits a message inside the allowed window and pushes the new DTO to every app of both people. */
+const editMessage = async ({ chat, messageId, senderId, content, earliestCreatedAt }) => {
+	const message = await Message.findOneAndUpdate(
+		{ _id: messageId, chat: chat._id, sender: senderId, createdAt: { $gte: earliestCreatedAt } },
+		{ $set: { content, editedAt: new Date() } },
+		{ new: true, runValidators: true }
+	);
+	if (!message) return null;
+
+	const dto = toMessageDto(message);
+	for (const participantId of chat.participants) emitToUser(participantId, 'messageEdited', dto);
+	return dto;
+};
+
 /** Moves messages forward to `status` (never backwards) and tells their senders. Returns the ids that changed. */
 const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	const filter = {
@@ -57,4 +71,4 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+module.exports = { createMessage, editMessage, advanceStatus, isOnline };

@@ -1,6 +1,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startTestServer } = require('./helpers');
+const Message = require('../src/models/message.model');
 
 let t, ann, bob, cat, chatId;
 
@@ -131,6 +132,45 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 	evil.append('files', new Blob(['<script>alert(1)</script>'], { type: 'text/html' }), 'x.html');
 	const bad = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: evil });
 	assert.equal(bad.status, 400);
+});
+
+test('the sender can edit within 15 minutes and both users see it live', async () => {
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const id = '65f000000000000000000003';
+	const sent = t.waitFor(a, 'messageSent');
+	a.emit('newMessage', { chatId, message: 'before edit', _id: id });
+	await sent;
+
+	const senderUpdate = t.waitFor(a, 'messageEdited');
+	const receiverUpdate = t.waitFor(b, 'messageEdited');
+	const response = await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '  after edit  ' } });
+	assert.equal(response.status, 200);
+	assert.equal(response.body.message.content, 'after edit');
+	assert.ok(response.body.message.editedAt);
+	assert.equal((await senderUpdate).content, 'after edit');
+	assert.equal((await receiverUpdate).content, 'after edit');
+
+	const reloaded = (await t.api('GET', `/messages/${chatId}`, { token: bob.token })).body.messages.find((message) => message._id === id);
+	assert.equal(reloaded.content, 'after edit');
+	assert.ok(reloaded.editedAt);
+	const inbox = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(inbox[0].lastMessage.content, 'after edit');
+});
+
+test('message edits enforce ownership, participation, content limits and the time window', async () => {
+	const id = '65f000000000000000000003';
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: bob.token, body: { content: 'not mine' } })).status, 403);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: cat.token, body: { content: 'let me in' } })).status, 404);
+	assert.equal((await t.api('PATCH', '/messages/65f000000000000000000099', { token: ann.token, body: { content: 'missing' } })).status, 404);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '   ' } })).status, 400);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'x'.repeat(4001) } })).status, 400);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'after edit' } })).status, 400);
+
+	const message = await Message.findById(id);
+	await Message.collection.updateOne({ _id: message._id }, { $set: { createdAt: new Date(Date.now() - 16 * 60 * 1000) } });
+	const expired = await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'too late' } });
+	assert.equal(expired.status, 400);
+	assert.match(expired.body.message, /15 minutes/);
 });
 
 test('a socket without a valid token is refused', async () => {
