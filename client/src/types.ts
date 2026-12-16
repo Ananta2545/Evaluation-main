@@ -17,6 +17,16 @@ export interface Attachment {
 	size?: number;
 }
 
+/** The emojis the server accepts (server: REACTION_EMOJIS in message.model.js) */
+export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export interface Reaction {
+	/** the user id of the person who reacted */
+	user: string;
+	emoji: ReactionEmoji;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -26,6 +36,8 @@ export interface Message {
 	attachments?: Attachment[];
 	type?: 'text';
 	status: MessageStatus;
+	/** at most one per person */
+	reactions?: Reaction[];
 	createdAt: string;
 }
 

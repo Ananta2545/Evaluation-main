@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), reactions[] (`{ user, emoji }`, at most one per person) |
 
 ## Sending a message
 
@@ -56,6 +56,7 @@ Client → server
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
+| `reactToMessage` | `{ chatId, messageId, emoji }` + ack `{ ok, reactions?, error? }` | `emoji` is one of 👍 ❤️ 😂 😮 😢 🙏, or `null` to remove mine |
 
 Server → client
 
@@ -67,6 +68,18 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `messageReactions` | `{ chatId, messageId, reactions: [{ user, emoji }] }` | both people's apps (so the reactor's other tabs follow too) |
+
+### Reactions
+
+- One reaction per person per message. `setReaction` in `messageService.js` removes the person's old reaction and adds the new one in
+  **one** update (an update pipeline), so two quick taps or two tabs can never leave two reactions from the same person.
+- The handler checks that the caller is in the chat **and** that the message belongs to that chat, and only accepts the six emojis above.
+- `messageReactions` always carries the **full** list, not a change, so an app that missed an event is right again at the next one
+  (and after a reconnect, `useConversation` reloads the page anyway).
+- The app shows my change at once; if the server refuses or does not answer in 10 s, only my own reaction is put back.
+- Desktop: hover a message (or tab to it) for the smiley button. Phone: long-press the bubble. Tapping a chip under the bubble
+  switches to that emoji, or removes mine.
 
 ## REST API
 
