@@ -16,7 +16,7 @@ const TYPING_TIMEOUT_MS = 6000;
 /** The whole app after login: the chat list on the left, the open chat on the right (one at a time on a phone) */
 export const ChatsPage = () => {
 	const { chatId } = useParams();
-	const { chats, loading } = useChatInbox(chatId);
+	const { chats, loading, setChatPreferences } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
 
@@ -45,7 +45,13 @@ export const ChatsPage = () => {
 	return (
 		<div className='flex h-[100dvh] w-full overflow-hidden bg-white'>
 			<>
-				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} />
+				<ChatList
+					chats={chats}
+					loading={loading}
+					typing={typing}
+					onNewChat={() => setShowNewChat(true)}
+					onUpdatePreferences={setChatPreferences}
+				/>
 			</>
 
 			<main className={clsx('min-h-0 min-w-0 flex-1 flex-col', chatId ? 'fixed inset-0 z-[100] flex md:static md:z-auto' : 'hidden md:flex')}>

@@ -42,10 +42,19 @@ export interface LastMessage {
 	createdAt: string;
 }
 
+export interface ChatPreferencesPatch {
+	pinned?: boolean;
+	muted?: boolean;
+	archived?: boolean;
+}
+
 export interface ChatSummary {
 	_id: string;
 	partner: Partner | null;
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
+	isPinned?: boolean;
+	isMuted?: boolean;
+	isArchived?: boolean;
 }
