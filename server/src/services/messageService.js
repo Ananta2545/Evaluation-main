@@ -3,9 +3,13 @@ const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { isId, otherParticipant } = require('../utils/chatAccess');
+const HttpError = require('../utils/httpError');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const MAX_LENGTH = 4000;
+// How long after sending a message its sender may still edit it (assignment B4). The client shows the button for the same time.
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +61,35 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Changes the text of a message. Only its sender may, and only within EDIT_WINDOW_MS of sending, so an old
+ * conversation can't be rewritten. The caller has already checked that `editorId` is in `chat`.
+ * Both people get `messageEdited` (all their open apps), so the bubble and the chat-list preview update live.
+ * Errors are HttpErrors whose message is safe to show to the user.
+ */
+const editMessage = async ({ chat, editorId, messageId, content }) => {
+	const text = String(content ?? '').trim();
+	if (!text) throw new HttpError(400, 'Message is empty');
+	if (text.length > MAX_LENGTH) throw new HttpError(400, `Message is too long (max ${MAX_LENGTH} characters)`);
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+
+	// Looked up inside this chat only, so a message id from another chat is simply "not found"
+	const message = await Message.findOne({ _id: messageId, chat: chat._id });
+	if (!message) throw new HttpError(404, 'Message not found');
+	if (String(message.sender) !== String(editorId)) throw new HttpError(403, 'You can only edit your own messages');
+	if (Date.now() - message.createdAt.getTime() > EDIT_WINDOW_MS) throw new HttpError(403, 'Messages can only be edited within 15 minutes of sending');
+
+	// Saving the same text again is not an edit: nothing changes and "edited" is not shown
+	if (message.content !== text) {
+		message.content = text;
+		message.editedAt = new Date();
+		await message.save();
+	}
+
+	const dto = toMessageDto(message);
+	emitToUser(editorId, 'messageEdited', dto);
+	emitToUser(otherParticipant(chat, editorId), 'messageEdited', dto);
+	return dto;
+};
+
+module.exports = { createMessage, advanceStatus, editMessage, isOnline };
