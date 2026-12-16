@@ -4,7 +4,7 @@ const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, setMessageReaction } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +57,16 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:messageId/reactions { emoji } (pass null or "" to remove)
+const setReaction = asyncHandler(async (req, res) => {
+	const result = await setMessageReaction({ messageId: req.params.messageId, userId: req.user._id, emoji: req.body?.emoji });
+	res.json({ success: true, ...result });
+});
+
+// DELETE /api/messages/:messageId/reactions
+const removeReaction = asyncHandler(async (req, res) => {
+	const result = await setMessageReaction({ messageId: req.params.messageId, userId: req.user._id, emoji: null });
+	res.json({ success: true, ...result });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, setReaction, removeReaction };
