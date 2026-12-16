@@ -1,10 +1,11 @@
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { requireChatFor } = require('../utils/chatAccess');
+const { requireChatFor, otherParticipant } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { emitToUser } = require('../socket/realtime');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +58,34 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:messageId/reaction  body: { emoji: string }
+// One reaction per user per message: same emoji toggles it off, different emoji replaces it, empty removes it.
+const toggleReaction = asyncHandler(async (req, res) => {
+	const message = await Message.findById(req.params.messageId);
+	if (!message) throw new HttpError(404, 'Message not found');
+	const chat = await requireChatFor(message.chat, req.user._id);
+
+	const emoji = String(req.body?.emoji || '').trim().slice(0, 16);
+	const me = String(req.user._id);
+	const existingIndex = message.reactions.findIndex((r) => String(r.user) === me);
+
+	if (!emoji) {
+		if (existingIndex !== -1) message.reactions.splice(existingIndex, 1);
+	} else if (existingIndex !== -1 && message.reactions[existingIndex].emoji === emoji) {
+		message.reactions.splice(existingIndex, 1);
+	} else if (existingIndex !== -1) {
+		message.reactions[existingIndex].emoji = emoji;
+	} else {
+		message.reactions.push({ user: req.user._id, emoji });
+	}
+
+	await message.save();
+	const dto = toMessageDto(message);
+	const payload = { chatId: dto.chat, messageId: dto._id, reactions: dto.reactions };
+	emitToUser(me, 'message_reaction', payload);
+	emitToUser(otherParticipant(chat, me), 'message_reaction', payload);
+
+	res.json({ success: true, message: dto });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, toggleReaction };
