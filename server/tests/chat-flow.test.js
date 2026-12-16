@@ -168,4 +168,12 @@ test('reactions: add, change, remove live, persist, and refuse outsiders', async
 	// Outsider (cat) cannot react
 	const outsider = await t.api('PUT', `/messages/${msg._id}/reaction`, { token: cat.token, body: { emoji: '👍' } });
 	assert.equal(outsider.status, 404);
+
+	// Invalid message id is rejected with 400; empty emoji clears an existing reaction
+	const invalidId = await t.api('PUT', '/messages/not-an-id/reaction', { token: bob.token, body: { emoji: '👍' } });
+	assert.equal(invalidId.status, 400);
+	await t.api('PUT', `/messages/${msg._id}/reaction`, { token: bob.token, body: { emoji: '👍' } });
+	const cleared = await t.api('PUT', `/messages/${msg._id}/reaction`, { token: bob.token, body: { emoji: '' } });
+	assert.equal(cleared.status, 200);
+	assert.deepEqual(cleared.body.message.reactions, []);
 });

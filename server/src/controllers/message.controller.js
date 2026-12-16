@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
@@ -61,11 +62,16 @@ const sendAttachments = asyncHandler(async (req, res) => {
 // PUT /api/messages/:messageId/reaction  body: { emoji: string }
 // One reaction per user per message: same emoji toggles it off, different emoji replaces it, empty removes it.
 const toggleReaction = asyncHandler(async (req, res) => {
+	if (!mongoose.isValidObjectId(req.params.messageId)) throw new HttpError(400, 'Invalid message id');
 	const message = await Message.findById(req.params.messageId);
 	if (!message) throw new HttpError(404, 'Message not found');
 	const chat = await requireChatFor(message.chat, req.user._id);
 
-	const emoji = String(req.body?.emoji || '').trim().slice(0, 16);
+	const rawEmoji = req.body?.emoji;
+	if (rawEmoji !== undefined && rawEmoji !== null && typeof rawEmoji !== 'string') {
+		throw new HttpError(400, 'Emoji must be a string');
+	}
+	const emoji = String(rawEmoji || '').trim().slice(0, 16);
 	const me = String(req.user._id);
 	const existingIndex = message.reactions.findIndex((r) => String(r.user) === me);
 
