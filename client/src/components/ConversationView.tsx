@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Reply } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -14,7 +14,7 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message, ReplyPreview } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
@@ -36,6 +36,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+	const [replyingTo, setReplyingTo] = useState<ReplyPreview | null>(null);
+	const replyingToRef = useRef<ReplyPreview | null>(null);
+	replyingToRef.current = replyingTo;
+	const [highlightedId, setHighlightedId] = useState<string | null>(null);
+	const messageRefs = useRef(new Map<string, HTMLDivElement>());
+	const touchStart = useRef<{ x: number; y: number } | null>(null);
+	const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(() => {
+		setReplyingTo(null);
+		setHighlightedId(null);
+	}, [chat._id]);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -60,6 +72,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const mediaStreamRef = useRef<MediaStream | null>(null);
 	const onOpen = () => setIsOpen(true);
 	const onClose = () => setIsOpen(false);
+
+	const replySnippet = (r: ReplyPreview) => {
+		if (r.deleted) return 'Message deleted';
+		if (r.content?.trim()) return r.content.trim();
+		const first = r.attachments?.[0];
+		if (!first) return 'Message';
+		if (first.kind === 'image') return '📷 Photo';
+		if (first.kind === 'video') return '🎥 Video';
+		if (first.kind === 'audio') return '🎤 Voice message';
+		return `📎 ${first.name || 'Document'}`;
+	};
+
+	const startReply = (msg: Message) => {
+		if (msg.status === 'sending' || msg.status === 'failed') return;
+		setReplyingTo({
+			_id: msg._id,
+			sender: msg.sender,
+			content: msg.content,
+			attachments: msg.attachments,
+		});
+		requestAnimationFrame(() => messageInputRef.current?.focus());
+	};
 
 	const releaseMicrophone = () => {
 		mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -86,7 +120,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				if (blob.size === 0) return;
 				if (sendWhenStoppedRef.current) {
 					sendWhenStoppedRef.current = false;
-					sendFiles(blob, 'audio');
+					const activeReply = replyingToRef.current;
+					setReplyingTo(null);
+					sendFiles(blob, 'audio', activeReply);
 					return;
 				}
 				setAudioBlob(blob);
@@ -156,12 +192,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const sendAudioMessage = () => {
 		if (!audioBlob) return;
 		onClose();
-		sendFiles(audioBlob, 'audio');
+		sendFiles(audioBlob, 'audio', replyingTo);
 		setAudioUrl(null);
+		setReplyingTo(null);
 	};
 
 	// Stop the microphone if the page closes mid-recording
-	useEffect(() => () => releaseMicrophone(), []);
+	useEffect(
+		() => () => {
+			releaseMicrophone();
+			if (highlightTimer.current) clearTimeout(highlightTimer.current);
+		},
+		[]
+	);
 
 	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
@@ -169,7 +212,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
 		const files = e.target?.files ? Array.from(e.target.files) : [];
 		e.target.value = '';
-		sendFiles(files, key);
+		if (!files.length) return;
+		sendFiles(files, key, replyingTo);
+		setReplyingTo(null);
 	};
 
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -193,7 +238,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		setStagedFiles((prev) => prev.filter((f) => f.id !== id));
 	};
 
-	const sendStagedFiles = () => {
+	const sendStagedFiles = (replyTo?: ReplyPreview | null) => {
 		if (stagedFiles.length === 0) return;
 		const files = stagedFiles.map((f) => f.file);
 		stagedFiles.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
@@ -201,18 +246,38 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const images = files.filter((f) => f.type.startsWith('image/'));
 		const videos = files.filter((f) => f.type.startsWith('video/'));
 		const others = files.filter((f) => !f.type.startsWith('image/') && !f.type.startsWith('video/'));
-		if (images.length) sendFiles(images, 'Images');
-		if (videos.length) sendFiles(videos, 'Videos');
-		if (others.length) sendFiles(others, 'Files');
+		if (images.length) sendFiles(images, 'Images', replyTo);
+		if (videos.length) sendFiles(videos, 'Videos', replyTo);
+		if (others.length) sendFiles(others, 'Files', replyTo);
+	};
+
+	const scrollToOriginal = (targetId?: string) => {
+		if (!targetId) return;
+		const node = messageRefs.current.get(targetId);
+		if (!node) {
+			toast.info('Original message is older than loaded messages');
+			return;
+		}
+		node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		setHighlightedId(targetId);
+		if (highlightTimer.current) clearTimeout(highlightTimer.current);
+		highlightTimer.current = setTimeout(() => setHighlightedId(null), 1600);
 	};
 
 	const handleEnterSend = () => {
-		sendStagedFiles();
-		if (newMessage.trim()) {
-			send(newMessage);
+		const activeReply = replyingTo;
+		const hasFiles = stagedFiles.length > 0;
+		const hasText = Boolean(newMessage.trim());
+		if (!hasFiles && !hasText) return;
+		if (hasFiles) {
+			sendStagedFiles(activeReply);
+		}
+		if (hasText) {
+			send(newMessage, activeReply);
 			setNewMessage('');
 			messageInputRef.current?.focus();
 		}
+		if (activeReply) setReplyingTo(null);
 	};
 
 	return (
@@ -281,26 +346,97 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const canReply = msg.status !== 'sending' && msg.status !== 'failed';
+							const isHighlighted = highlightedId === msg._id;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div
+									ref={(el) => {
+										if (el) messageRefs.current.set(msg._id, el);
+										else messageRefs.current.delete(msg._id);
+									}}
+									onTouchStart={(e) => {
+										if ((e.target as HTMLElement)?.closest('input, video, audio')) {
+											touchStart.current = null;
+											return;
+										}
+										const t = e.touches.length === 1 ? e.touches[0] : null;
+										touchStart.current = t ? { x: t.clientX, y: t.clientY } : null;
+									}}
+									onTouchEnd={(e) => {
+										const start = touchStart.current;
+										const t = e.changedTouches[0];
+										touchStart.current = null;
+										if (!start || !t) return;
+										const dx = t.clientX - start.x;
+										const dy = Math.abs(t.clientY - start.y);
+										if (dx > 55 && dy < 40) startReply(msg);
+									}}
+									className={`group flex touch-pan-y items-center gap-1.5 ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`}
+									key={msg._id}
+								>
+									{isUserMessage && canReply && (
+										<button
+											type='button'
+											aria-label='Reply to message'
+											title='Reply'
+											onClick={() => startReply(msg)}
+											className='flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-gray-400 opacity-0 transition-opacity hover:bg-purple-100 hover:text-[#641368] focus:opacity-100 group-hover:opacity-100'
+										>
+											<Reply size={15} />
+										</button>
+									)}
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm transition-[border-color,filter] duration-300 lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${
+											isHighlighted ? '!border-purple-500 drop-shadow-[0_0_4px_rgba(168,85,247,0.5)]' : ''
+										}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
 											(isUserMessage ? (
 												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
 													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
+													<path
+														d='M0 0.5 H9.1 L1.5 12'
+														fill='none'
+														stroke={isHighlighted ? '#A855F7' : 'transparent'}
+														strokeWidth='1'
+														className='transition-colors duration-300'
+													/>
 												</svg>
 											) : (
 												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
 													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
 													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
+													<path
+														d='M10 0.5 H0.9 L8.5 12'
+														fill='none'
+														stroke={isHighlighted ? '#A855F7' : '#E5E7EB'}
+														strokeWidth='1'
+														className='transition-colors duration-300'
+													/>
 												</svg>
 											))}
+										{msg.replyTo && (
+											<button
+												type='button'
+												disabled={!!msg.replyTo.deleted}
+												onClick={() => scrollToOriginal(msg.replyTo?._id)}
+												className={`mb-2 block w-full rounded-lg border-l-4 border-[#641368] px-2.5 py-1.5 text-left text-xs transition-colors ${
+													isUserMessage ? 'bg-white/65 hover:bg-white/85' : 'bg-purple-50/80 hover:bg-purple-100/70'
+												} ${msg.replyTo.deleted ? 'cursor-default opacity-75' : 'cursor-pointer'}`}
+											>
+												{!msg.replyTo.deleted && (
+													<span className='block truncate font-semibold text-[#641368]'>
+														{msg.replyTo.sender === user?._id ? 'You' : partner?.name || 'User'}
+													</span>
+												)}
+												<span className={`block truncate ${msg.replyTo.deleted ? 'italic text-gray-500' : 'text-gray-700'}`}>
+													{replySnippet(msg.replyTo)}
+												</span>
+											</button>
+										)}
 										{msg.attachments?.map((attachment, index) => (
 											<div className='mb-2 max-w-[100%]' key={index}>
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
@@ -325,6 +461,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											)}
 										</p>
 									</div>
+									{!isUserMessage && canReply && (
+										<button
+											type='button'
+											aria-label='Reply to message'
+											title='Reply'
+											onClick={() => startReply(msg)}
+											className='flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-gray-400 opacity-0 transition-opacity hover:bg-purple-100 hover:text-[#641368] focus:opacity-100 group-hover:opacity-100'
+										>
+											<Reply size={15} />
+										</button>
+									)}
 								</div>
 							);
 						})}
@@ -369,6 +516,24 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				<input type='file' multiple accept='image/png, image/jpeg, image/jpg, image/gif' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Images')} ref={imageRef} />
 				<input type='file' multiple accept='.pdf,.doc,.docx' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Files')} ref={fileRef} />
 				<input type='file' multiple accept='video/*' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Videos')} ref={videoRef} />
+				{replyingTo && (
+					<div className='mb-2 flex items-center justify-between gap-2 rounded-xl border border-purple-200 border-l-4 border-l-[#641368] bg-purple-50/90 px-3 py-2 text-xs'>
+						<div className='min-w-0 flex-1'>
+							<p className='truncate font-semibold text-[#641368]'>
+								Replying to {replyingTo.sender === user?._id ? 'yourself' : partner?.name || 'User'}
+							</p>
+							<p className='truncate text-gray-600'>{replySnippet(replyingTo)}</p>
+						</div>
+						<button
+							type='button'
+							aria-label='Cancel reply'
+							onClick={() => setReplyingTo(null)}
+							className='flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-gray-500 hover:bg-purple-100 hover:text-gray-800'
+						>
+							×
+						</button>
+					</div>
+				)}
 				{stagedFiles.length > 0 && (
 					<div className='mb-2 flex gap-2 overflow-x-auto px-1 pb-1'>
 						{stagedFiles.map(({ id, file, preview }) => (
@@ -396,6 +561,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}}
 					onSend={handleEnterSend}
 					onPaste={handlePaste}
+					onKeyDown={(e) => {
+						if (e.key === 'Escape' && replyingTo) {
+							e.preventDefault();
+							setReplyingTo(null);
+						}
+					}}
 					leading={
 						<>
 							<DropdownMenu>
