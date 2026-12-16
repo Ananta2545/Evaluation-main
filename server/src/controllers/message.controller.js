@@ -1,19 +1,14 @@
-const fs = require('fs/promises');
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
-const { kindOfMime } = require('../middleware/upload');
+const { uploadToCloudinary, destroyFromCloudinary } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const MAX_CONTENT_LENGTH = 4000;
-
-const cleanupUploadedFiles = async (files = []) => {
-	await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
-};
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
 // Returns one page of messages, oldest first. `before` is the id of the oldest message you already have: pass it to get
@@ -44,19 +39,28 @@ const markChatRead = asyncHandler(async (req, res) => {
 // POST /api/messages/attachments (multipart: chatId, content?, id?, files[])
 const sendAttachments = asyncHandler(async (req, res) => {
 	const files = req.files || [];
+	const chat = await requireChatFor(req.body.chatId, req.user._id);
+	if (!files.length) throw new HttpError(400, 'Please choose at least one file');
+	const content = String(req.body.content || '').trim();
+	if (content.length > MAX_CONTENT_LENGTH) {
+		throw new HttpError(400, `Caption is too long (max ${MAX_CONTENT_LENGTH} characters)`);
+	}
+
+	const uploaded = [];
 	try {
-		const chat = await requireChatFor(req.body.chatId, req.user._id);
-		if (!files.length) throw new HttpError(400, 'Please choose at least one file');
-		const content = String(req.body.content || '').trim();
-		if (content.length > MAX_CONTENT_LENGTH) {
-			throw new HttpError(400, `Caption is too long (max ${MAX_CONTENT_LENGTH} characters)`);
-		}
-		const attachments = files.map((f) => ({
-			url: `/uploads/${f.filename}`,
-			name: f.originalname,
-			kind: kindOfMime(f.mimetype),
-			mimetype: f.mimetype,
-			size: f.size,
+		const results = await Promise.all(
+			files.map(async (file) => {
+				const asset = await uploadToCloudinary(file);
+				uploaded.push(asset);
+				return asset;
+			})
+		);
+		const attachments = results.map(({ url, name, kind, mimetype, size }) => ({
+			url,
+			name,
+			kind,
+			mimetype,
+			size,
 		}));
 		const { dto } = await createMessage({
 			chat,
@@ -67,8 +71,10 @@ const sendAttachments = asyncHandler(async (req, res) => {
 		});
 		res.status(201).json({ success: true, message: dto });
 	} catch (err) {
-		await cleanupUploadedFiles(files);
-		throw err;
+		await Promise.all(uploaded.map((asset) => destroyFromCloudinary(asset.publicId, asset.resourceType)));
+		if (err instanceof HttpError) throw err;
+		console.error('[upload] Cloudinary upload failed:', err.message);
+		throw new HttpError(502, 'Could not upload attachment(s), please try again');
 	}
 });
 
