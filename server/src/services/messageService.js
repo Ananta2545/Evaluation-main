@@ -57,4 +57,44 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Sets, changes or removes (`emoji === null`) one person's reaction on a message in one atomic update.
+ * A single update pipeline removes any old entry for this user and appends the new one, so double clicks or two open tabs
+ * can never leave two reactions from the same person. The message is scoped to the chat so a foreign message id is ignored.
+ */
+const setReaction = async ({ chat, userId, messageId, emoji }) => {
+	const userObjectId = new mongoose.Types.ObjectId(String(userId));
+	const next = emoji ? [{ user: userObjectId, emoji }] : [];
+	const updated = await Message.findOneAndUpdate(
+		{ _id: messageId, chat: chat._id },
+		[
+			{
+				$set: {
+					reactions: {
+						$concatArrays: [
+							{
+								$filter: {
+									input: { $ifNull: ['$reactions', []] },
+									as: 'reaction',
+									cond: { $ne: ['$$reaction.user', userObjectId] },
+								},
+							},
+							next,
+						],
+					},
+					reactionVersion: { $add: [{ $ifNull: ['$reactionVersion', 0] }, 1] },
+				},
+			},
+		],
+		{ new: true }
+	).lean();
+	if (!updated) return null;
+
+	const dto = toMessageDto(updated);
+	const payload = { chatId: String(chat._id), messageId: dto._id, reactions: dto.reactions, version: updated.reactionVersion };
+	emitToUser(userId, 'messageReactions', payload);
+	emitToUser(otherParticipant(chat, userId), 'messageReactions', payload);
+	return payload;
+};
+
+module.exports = { createMessage, advanceStatus, setReaction, isOnline };

@@ -3,9 +3,10 @@ const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
-const { findChatFor, otherParticipant } = require('../utils/chatAccess');
+const { findChatFor, isId, otherParticipant } = require('../utils/chatAccess');
+const { isReaction } = require('../utils/reactions');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, setReaction } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -20,9 +21,11 @@ const partnerIdsOf = async (userId) => {
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
+ *   reactToMessage { chatId, messageId, emoji|null }  add/change/remove my reaction; ack { ok, reactions?, version?, error? }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
+ *   messageReactions { chatId, messageId, reactions, version }  reactions changed (to both people)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
@@ -88,6 +91,24 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
+
+		socket.on('reactToMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const raw = payload.emoji;
+				const emoji = raw === null || raw === '' ? null : raw;
+				if (emoji !== null && !isReaction(emoji)) return reply({ ok: false, error: 'Invalid reaction' });
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				if (!isId(payload.messageId)) return reply({ ok: false, error: 'Message not found' });
+				const result = await setReaction({ chat, userId: me, messageId: payload.messageId, emoji });
+				if (!result) return reply({ ok: false, error: 'Message not found' });
+				reply({ ok: true, reactions: result.reactions, version: result.version });
+			} catch (err) {
+				console.error('[socket] reactToMessage failed:', err.message);
+				reply({ ok: false, error: 'Could not update reaction' });
+			}
+		});
 
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open
