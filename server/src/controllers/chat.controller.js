@@ -43,7 +43,8 @@ const accessChat = asyncHandler(async (req, res) => {
 	res.status(created ? 201 : 200).json({ success: true, chat: withPartner(chat, req.user._id) });
 });
 
-// GET /api/chats: my chats, newest activity first, each with its last message and how many messages I haven't read
+// GET /api/chats: my chats, newest activity first, each with its last message and how many messages I haven't read.
+// Messages I deleted for myself don't count for either; a message deleted for everyone has nothing left to read.
 const listChats = asyncHandler(async (req, res) => {
 	const me = new mongoose.Types.ObjectId(String(req.user._id));
 	const chats = await Chat.find({ participants: me }).sort({ lastActivityAt: -1 }).populate('participants', partnerFields);
@@ -52,7 +53,7 @@ const listChats = asyncHandler(async (req, res) => {
 	const chatIds = chats.map((c) => c._id);
 	const [latest, unread] = await Promise.all([
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds } } },
+			{ $match: { chat: { $in: chatIds }, deletedFor: { $ne: me } } },
 			{ $sort: { createdAt: -1 } },
 			{
 				$group: {
@@ -63,11 +64,12 @@ const listChats = asyncHandler(async (req, res) => {
 				senderId: { $first: '$sender' },
 					status: { $first: '$status' },
 					createdAt: { $first: '$createdAt' },
+					deletedAt: { $first: '$deletedAt' },
 				},
 			},
 		]),
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' } } },
+			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' }, deletedAt: null, deletedFor: { $ne: me } } },
 			{ $group: { _id: '$chat', count: { $sum: 1 } } },
 		]),
 	]);
@@ -80,7 +82,7 @@ const listChats = asyncHandler(async (req, res) => {
 			const last = latestBy.get(String(chat._id));
 			return withPartner(chat, me, {
 				lastMessage: last
-					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
+					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt, deletedAt: last.deletedAt || null }
 					: null,
 				unreadCount: unreadBy.get(String(chat._id)) || 0,
 			});
