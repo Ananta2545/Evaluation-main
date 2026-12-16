@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), deletedAt (deleted for everyone), deletedFor[] (people who deleted it for themselves) |
 
 ## Sending a message
 
@@ -46,6 +46,23 @@ sender app                              server                                  
 - **Status only moves forward** (`sent < delivered < read`). On the server `advanceStatus` filters on this; on the client `mergeMessages` does.
 - If the receiver was offline, their messages become `delivered` when they connect.
 
+## Deleting a message
+
+| | Delete for me | Delete for everyone |
+| --- | --- | --- |
+| Who | both people, any message in the chat | only the sender |
+| When | any time | within **1 hour** of sending (`DELETE_FOR_EVERYONE_MS` in `messageService.js`) |
+| Stored as | my id in `deletedFor` | `deletedAt` is set, `content` and `attachments` are emptied |
+| Files on disk | kept, the other person still has the message | removed |
+| `messageDeleted` goes to | my apps only | both people's apps |
+| What is shown | nothing, the message is gone | "This message was deleted" |
+
+- The row is kept in both cases, so a retry of the same message id can't bring the message back and `before` cursors keep working.
+- `deletedFor` is never sent to a client: the other person must not learn that I deleted something for myself.
+- The client hides "Delete for everyone" after the same hour, but the server decides.
+- The chat list asks the server again after a delete: the preview may have to go back to an older message that is not loaded.
+  A message deleted for everyone before it was read no longer counts as unread.
+
 ## Socket events
 
 Client → server
@@ -55,6 +72,7 @@ Client → server
 | `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
+| `deleteMessage` | `{ chatId, messageId, scope }` + ack `{ ok, error? }` | `scope`: `me` or `everyone` |
 | `typing` / `stopTyping` | `{ chatId }` | |
 
 Server → client
@@ -64,6 +82,7 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
+| `messageDeleted` | `{ chatId, messageId, scope, deletedAt? }` | `me`: my apps. `everyone`: both people's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
