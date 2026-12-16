@@ -24,7 +24,20 @@ const listMessages = asyncHandler(async (req, res) => {
 	}
 	const page = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
 	const hasMore = page.length > limit;
-	const messages = page.slice(0, limit).reverse().map(toMessageDto);
+	const slice = page.slice(0, limit).reverse();
+
+	const replyIds = [...new Set(slice.map((m) => (m.replyTo ? String(m.replyTo) : null)).filter(Boolean))];
+	const replyDocs = replyIds.length
+		? await Message.find({ _id: { $in: replyIds }, chat: chat._id }, { _id: 1, sender: 1, content: 1, attachments: 1 }).lean()
+		: [];
+	const replyMap = new Map(replyDocs.map((d) => [String(d._id), d]));
+
+	const hydrated = slice.map((m) => ({
+		...m,
+		replyTo: m.replyTo ? replyMap.get(String(m.replyTo)) || m.replyTo : null,
+	}));
+
+	const messages = hydrated.map(toMessageDto);
 	res.json({ success: true, messages, hasMore });
 });
 
@@ -53,6 +66,7 @@ const sendAttachments = asyncHandler(async (req, res) => {
 		id: req.body.id,
 		content: String(req.body.content || '').trim().slice(0, 4000),
 		attachments,
+		replyTo: req.body.replyTo || null,
 	});
 	res.status(201).json({ success: true, message: dto });
 });
