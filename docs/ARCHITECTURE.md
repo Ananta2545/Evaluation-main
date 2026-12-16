@@ -10,8 +10,8 @@
  Browser B ──REST──┘
 ```
 
-- **REST** (`/api`) loads things: chat list, a page of messages, find people, upload files, log in.
-- **Socket.IO** carries everything live: new messages, ticks, typing, who is online.
+- **REST** (`/api`) loads things: chat list, a page of messages, find people, upload files, log in, edit a message.
+- **Socket.IO** carries everything live: new messages, edited messages, ticks, typing, who is online.
 - A person has one socket **room**, `user:<id>`. Every open app of that person (phone and laptop) joins it, so an event sent
   to the room reaches all of them. `server/src/socket/realtime.js` is the only place that knows about rooms.
   (One server process only. Scaling out needs the Redis adapter: see assignment D2.)
@@ -22,21 +22,21 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), editedAt |
 
 ## Sending a message
 
 ```
 sender app                              server                                  receiver app
- 1. makes id, shows message "sending"
- 2. emit newMessage {chatId,message,_id} ─►
+1. makes id, shows message "sending"
+2. emit newMessage {chatId,message,_id} ─►
                                           checks sender is in the chat
                                           saves Message (same _id), bumps chat.lastActivityAt
                       ◄─ messageSent ─────  to the sender's apps  (→ "sent")
                                           ───────── newMessageReceived ─────────►  shows it
-                                                                                  3. emit message_delivered
+3. emit message_delivered
                       ◄─ messages_status {delivered} ◄──────────────────────────
-                                                                                  4. chat on screen → messages_read
+4. chat on screen → messages_read
                       ◄─ messages_status {read} ◄───────────────────────────────
 ```
 
@@ -63,6 +63,7 @@ Server → client
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
+| `messageEdited` | message DTO | both people's apps (with updated `content` and `editedAt`) |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
@@ -79,6 +80,7 @@ Server → client
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
+| `PATCH /messages/:messageId {content}` | edit the text of your own text message within 15 minutes |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
@@ -87,7 +89,7 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 
 - `useChatInbox(openChatId)` owns the chat list (React Query cache key `['chats']`) and updates it from socket events, so the list
   and the badges stay right without refetching. It also sends `message_delivered` / `messages_read`.
-- `useConversation(chatId)` owns the messages of the open chat: loading, sending, retry, ticks, typing.
+- `useConversation(chatId)` owns the messages of the open chat: loading, sending, retry, ticks, typing, editing.
 - The page (`ChatsPage`) shows the list and the open chat side by side on desktop and one at a time on a phone.
 
 ## Where to hook in
