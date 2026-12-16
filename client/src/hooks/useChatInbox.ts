@@ -79,6 +79,44 @@ export const useChatInbox = (openChatId?: string) => {
 		)
 	);
 
+	// keep partner online/lastSeenAt fresh in cached chats
+	useSocketEvent<{ userId: string; online: boolean; lastSeenAt?: string }>('isOnline', ({ userId, online, lastSeenAt }) =>
+		update((chats) =>
+			chats.map((c) =>
+				c.partner?._id !== userId
+					? c
+					: { ...c, partner: { ...c.partner, online, ...(lastSeenAt ? { lastSeenAt } : {}) } }
+			)
+		)
+	);
+
+	useSocketEvent<string[]>('onlineUsers', (ids) => {
+		const onlineSet = new Set(ids);
+		let missedOffline = false;
+		update((chats) =>
+			chats.map((c) => {
+				if (!c.partner) return c;
+				const online = onlineSet.has(c.partner._id);
+				if (c.partner.online && !online) missedOffline = true;
+				return c.partner.online === online ? c : { ...c, partner: { ...c.partner, online } };
+			})
+		);
+		if (missedOffline) queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+	});
+
+	// sync missed messages, unread counts, and lastSeenAt after a lost connection recovers
+	useEffect(() => {
+		if (!socket) return;
+		const onReconnect = () => {
+			queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+			queryClient.invalidateQueries({ queryKey: ['chat'] });
+		};
+		socket.io.on('reconnect', onReconnect);
+		return () => {
+			socket.io.off('reconnect', onReconnect);
+		};
+	}, [socket, queryClient]);
+
 	// the chat on screen has no unread messages
 	useEffect(() => {
 		if (openChatId) clearUnread(openChatId);
