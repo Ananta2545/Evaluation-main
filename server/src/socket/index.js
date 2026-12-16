@@ -9,10 +9,7 @@ const { createMessage, advanceStatus } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
-const partnerIdsOf = async (userId) => {
-	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
-	return chats.map((c) => String(c.participants.find((p) => String(p) !== String(userId))));
-};
+const chatsOf = (userId) => Chat.find({ participants: userId }, { participants: 1 }).lean();
 
 /**
  * Socket events (client -> server)
@@ -94,11 +91,16 @@ const setupSocket = (httpServer) => {
 			try {
 				const lastSeenAt = new Date();
 				await User.updateOne({ _id: me }, { $max: { lastSeenAt } });
-				const partners = await partnerIdsOf(me);
+				const chats = await chatsOf(me);
 				// A new tab may have connected while the database calls were in flight.
 				if (isOnline(me)) return;
 				const event = { userId: me, online: false, lastSeenAt: lastSeenAt.toISOString() };
-				partners.forEach((p) => emitToUser(p, 'isOnline', event));
+				for (const chat of chats) {
+					const partner = otherParticipant(chat, me);
+					// A closed tab cannot send its final stopTyping. Clear the inbox and header together.
+					emitToUser(partner, 'stopTyping', { chatId: String(chat._id), senderId: me });
+					emitToUser(partner, 'isOnline', event);
+				}
 			} catch (err) {
 				console.error('[socket] disconnect cleanup failed:', err.message);
 			}
@@ -108,7 +110,8 @@ const setupSocket = (httpServer) => {
 		const firstApp = io.sockets.adapter.rooms.get(userRoom(me)).size === 1;
 		(async () => {
 			try {
-				const partners = await partnerIdsOf(me);
+				const chats = await chatsOf(me);
+				const partners = chats.map((chat) => String(otherParticipant(chat, me)));
 				// first open app of this person: tell the people they chat with
 				if (firstApp && isOnline(me)) partners.forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: true }));
 				// Refresh times missed while disconnected. Keep the original first argument for older clients.
@@ -119,7 +122,6 @@ const setupSocket = (httpServer) => {
 				socket.emit('onlineUsers', partners.filter(isOnline), offline);
 
 				// Messages that arrived while I was offline are now delivered
-				const chats = await Chat.find({ participants: me }, { _id: 1 }).lean();
 				for (const chat of chats) await advanceStatus({ chatId: chat._id, receiverId: me, status: 'delivered' });
 			} catch (err) {
 				console.error('[socket] connect setup failed:', err.message);

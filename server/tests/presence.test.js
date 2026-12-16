@@ -31,8 +31,10 @@ test('only the last tab going offline publishes the persisted time to chat partn
 	assert.equal((await partner()).lastSeenAt, null);
 
 	const offline = waitFor(viewer, 'isOnline');
+	const stopped = waitFor(viewer, 'stopTyping');
 	const before = Date.now();
 	second.close();
+	assert.deepEqual(await stopped, { chatId: chat._id, senderId: userId });
 	const event = await offline;
 	const time = Date.parse(event.lastSeenAt);
 	assert.ok(time >= before && time <= Date.now());
