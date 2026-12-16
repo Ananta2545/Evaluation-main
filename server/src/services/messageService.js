@@ -1,9 +1,13 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
-const { toMessageDto } = require('../utils/messageDto');
+const { toMessageDto, toReactionsDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { findChatFor, isId, otherParticipant } = require('../utils/chatAccess');
+const HttpError = require('../utils/httpError');
+
+// The only emojis a reaction may be. The client offers the same set; the server never trusts it.
+const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -57,4 +61,73 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * The message and its chat, if `userId` is one of the chat's two people; otherwise null.
+ * A stranger gets the same answer as for a message that does not exist, so ids cannot be probed.
+ */
+const findMessageFor = async (messageId, userId) => {
+	if (!isId(messageId)) return null;
+	const message = await Message.findById(messageId, { chat: 1 }).lean();
+	if (!message) return null;
+	const chat = await findChatFor(message.chat, userId);
+	return chat ? { chat } : null;
+};
+
+// Tells both people (every open app of each) the message's full reaction list, so all screens agree.
+const emitReactions = (chat, message) => {
+	const payload = { chatId: String(chat._id), messageId: String(message._id), reactions: toReactionsDto(message.reactions) };
+	chat.participants.forEach((p) => emitToUser(p, 'messageReaction', payload));
+	return payload;
+};
+
+/**
+ * Adds or changes my reaction on a message: one reaction per person, so reacting again replaces it.
+ * The two updates are atomic and conditional, so two apps of the same person reacting at once
+ * still leave exactly one entry for that person.
+ */
+const setReaction = async ({ messageId, userId, emoji }) => {
+	if (!REACTION_EMOJIS.includes(emoji)) throw new HttpError(400, 'That reaction is not available');
+	const found = await findMessageFor(messageId, userId);
+	if (!found) throw new HttpError(404, 'Message not found');
+	const { chat } = found;
+	const me = new mongoose.Types.ObjectId(String(userId));
+
+	let message = await Message.findOneAndUpdate(
+		{ _id: messageId, chat: chat._id, 'reactions.user': me },
+		{ $set: { 'reactions.$.emoji': emoji } },
+		{ new: true }
+	);
+	if (!message) {
+		message = await Message.findOneAndUpdate(
+			{ _id: messageId, chat: chat._id, 'reactions.user': { $ne: me } },
+			{ $push: { reactions: { user: me, emoji } } },
+			{ new: true }
+		);
+	}
+	if (!message) {
+		// A twin request inserted my reaction between the two updates: change that entry instead.
+		message = await Message.findOneAndUpdate(
+			{ _id: messageId, chat: chat._id, 'reactions.user': me },
+			{ $set: { 'reactions.$.emoji': emoji } },
+			{ new: true }
+		);
+	}
+	if (!message) throw new HttpError(404, 'Message not found');
+	return emitReactions(chat, message);
+};
+
+/** Removes my reaction from a message. Removing one that is not there is a no-op, not an error. */
+const removeReaction = async ({ messageId, userId }) => {
+	const found = await findMessageFor(messageId, userId);
+	if (!found) throw new HttpError(404, 'Message not found');
+	const { chat } = found;
+	const message = await Message.findOneAndUpdate(
+		{ _id: messageId, chat: chat._id },
+		{ $pull: { reactions: { user: new mongoose.Types.ObjectId(String(userId)) } } },
+		{ new: true }
+	);
+	if (!message) throw new HttpError(404, 'Message not found');
+	return emitReactions(chat, message);
+};
+
+module.exports = { createMessage, advanceStatus, isOnline, REACTION_EMOJIS, setReaction, removeReaction };

@@ -4,7 +4,7 @@ const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, setReaction, removeReaction } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +57,17 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:messageId/reaction { emoji }: add my reaction, or change it if I already reacted.
+// The other person (and my other apps) get a live `messageReaction` event with the full list.
+const reactToMessage = asyncHandler(async (req, res) => {
+	const result = await setReaction({ messageId: req.params.messageId, userId: req.user._id, emoji: req.body?.emoji });
+	res.json({ success: true, ...result });
+});
+
+// DELETE /api/messages/:messageId/reaction: take my reaction back
+const unreactToMessage = asyncHandler(async (req, res) => {
+	const result = await removeReaction({ messageId: req.params.messageId, userId: req.user._id });
+	res.json({ success: true, ...result });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage, unreactToMessage };
