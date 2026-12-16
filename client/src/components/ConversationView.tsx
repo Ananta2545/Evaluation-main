@@ -1,8 +1,9 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, ChevronLeft, ChevronRight, Clock, LoaderCircle, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
+import { AutoGrowTextarea } from '~/components/auto-grow-textarea';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
@@ -15,11 +16,13 @@ import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
-import { fileFormat } from '~/utils/files';
-import { formatClock } from '~/utils/format';
+import { fileFormat, MAX_ATTACHMENT_FILES, MAX_CAPTION_LENGTH, validateImageFiles } from '~/utils/files';
+import { formatBytes, formatClock } from '~/utils/format';
 
-const MAX_STAGED = 5;
+const MAX_STAGED = MAX_ATTACHMENT_FILES;
 const personPic = '/assets/person.jpg';
+
+type PreviewImage = { id: string; file: File; previewUrl: string };
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
@@ -160,10 +163,100 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		setAudioUrl(null);
 	};
 
-	// Stop the microphone if the page closes mid-recording
-	useEffect(() => () => releaseMicrophone(), []);
+	// ---- Image preview before sending (with caption) ----
+	const [previewImages, setPreviewImages] = useState<PreviewImage[]>([]);
+	const [activePreviewIndex, setActivePreviewIndex] = useState(0);
+	const [imageCaption, setImageCaption] = useState('');
+	const [sendingImages, setSendingImages] = useState(false);
+	const addMoreImageRef = useRef<HTMLInputElement>(null);
+	const captionInputRef = useRef<HTMLTextAreaElement>(null);
+	const previewImagesRef = useRef<PreviewImage[]>([]);
+	previewImagesRef.current = previewImages;
 
-	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
+	const revokePreviewUrls = (items: PreviewImage[]) => {
+		items.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+	};
+
+	const closeImagePreview = () => {
+		revokePreviewUrls(previewImagesRef.current);
+		setPreviewImages([]);
+		setActivePreviewIndex(0);
+		setImageCaption('');
+	};
+
+	const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>, append = false) => {
+		const files = e.target?.files ? Array.from(e.target.files) : [];
+		e.target.value = '';
+		if (!files.length) return;
+
+		const existingCount = append ? previewImagesRef.current.length : 0;
+		const { valid, errors, overflow } = validateImageFiles(files, existingCount);
+		errors.forEach((msg) => toast.error(msg));
+		if (overflow) toast.info(`You can only send up to ${MAX_ATTACHMENT_FILES} images at a time.`);
+		if (!valid.length) return;
+
+		const added: PreviewImage[] = valid.map((file) => ({
+			id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+			file,
+			previewUrl: URL.createObjectURL(file),
+		}));
+
+		if (append) {
+			const nextStartIndex = previewImagesRef.current.length;
+			setPreviewImages((prev) => [...prev, ...added]);
+			setActivePreviewIndex(nextStartIndex);
+		} else {
+			revokePreviewUrls(previewImagesRef.current);
+			setPreviewImages(added);
+			setActivePreviewIndex(0);
+		}
+	};
+
+	const removePreviewImage = (id: string) => {
+		if (sendingImages) return;
+		const idx = previewImages.findIndex((item) => item.id === id);
+		if (idx === -1) return;
+		URL.revokeObjectURL(previewImages[idx].previewUrl);
+		const next = previewImages.filter((item) => item.id !== id);
+		if (!next.length) {
+			setPreviewImages([]);
+			setActivePreviewIndex(0);
+			setImageCaption('');
+			return;
+		}
+		setPreviewImages(next);
+		setActivePreviewIndex((prev) => (prev >= next.length ? next.length - 1 : idx < prev ? prev - 1 : prev));
+	};
+
+	const sendPreviewImages = async () => {
+		if (sendingImages || !previewImages.length) return;
+		if (imageCaption.trim().length > MAX_CAPTION_LENGTH) {
+			toast.error(`Caption is too long (max ${MAX_CAPTION_LENGTH} characters)`);
+			return;
+		}
+		setSendingImages(true);
+		const ok = await sendFiles(
+			previewImages.map((item) => item.file),
+			'Images',
+			imageCaption
+		);
+		setSendingImages(false);
+		if (ok) {
+			stickToBottom.current = true;
+			closeImagePreview();
+		}
+	};
+
+	// Stop the microphone and release any preview object URLs if the page closes mid-flow
+	useEffect(
+		() => () => {
+			releaseMicrophone();
+			revokePreviewUrls(previewImagesRef.current);
+		},
+		[]
+	);
+
+	// ---- Files: picked from the menu (documents/videos sent at once) or pasted (staged until Send) ----
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
 
 	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
@@ -366,7 +459,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 
 			{/* Message Input */}
 			<div className='sticky bottom-0 z-10 border-t border-purple-100/80 bg-white/95 px-2 pt-2 backdrop-blur sm:px-4' style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
-				<input type='file' multiple accept='image/png, image/jpeg, image/jpg, image/gif' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Images')} ref={imageRef} />
+				<input type='file' multiple accept='image/png, image/jpeg, image/jpg, image/gif, image/webp' style={{ display: 'none' }} onChange={(e) => handleImagePick(e, false)} ref={imageRef} />
+				<input type='file' multiple accept='image/png, image/jpeg, image/jpg, image/gif, image/webp' style={{ display: 'none' }} onChange={(e) => handleImagePick(e, true)} ref={addMoreImageRef} />
 				<input type='file' multiple accept='.pdf,.doc,.docx' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Files')} ref={fileRef} />
 				<input type='file' multiple accept='video/*' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Videos')} ref={videoRef} />
 				{stagedFiles.length > 0 && (
@@ -452,6 +546,167 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			{/* Image Preview Modal with Caption */}
+			<Dialog
+				open={previewImages.length > 0}
+				onOpenChange={(open) => {
+					if (!open && !sendingImages) closeImagePreview();
+				}}
+			>
+				<DialogContent
+					className='flex max-h-[90dvh] w-[95vw] max-w-xl flex-col gap-3 overflow-hidden rounded-2xl border-purple-100 p-4 sm:p-5'
+					onOpenAutoFocus={(e) => {
+						e.preventDefault();
+						captionInputRef.current?.focus();
+					}}
+				>
+					<div className='flex items-center justify-between gap-3 pr-8'>
+						<DialogTitle className='shrink-0 text-lg font-bold text-[#641368]'>
+							{previewImages.length === 1 ? 'Send photo' : `Send ${previewImages.length} photos`}
+						</DialogTitle>
+						{previewImages[activePreviewIndex] && (
+							<span className='min-w-0 truncate text-xs text-gray-500'>
+								{previewImages[activePreviewIndex].file.name} · {formatBytes(previewImages[activePreviewIndex].file.size)}
+							</span>
+						)}
+					</div>
+
+					{/* Large active image preview */}
+					{previewImages[activePreviewIndex] && (
+						<div className='relative flex min-h-[220px] items-center justify-center overflow-hidden rounded-xl border border-purple-100 bg-gray-100'>
+							<img
+								src={previewImages[activePreviewIndex].previewUrl}
+								alt={previewImages[activePreviewIndex].file.name || 'Selected image preview'}
+								className='max-h-[42vh] w-full object-contain'
+							/>
+							{previewImages.length > 1 && (
+								<>
+									<button
+										type='button'
+										aria-label='Previous image'
+										disabled={sendingImages}
+										onClick={() => setActivePreviewIndex((prev) => (prev - 1 + previewImages.length) % previewImages.length)}
+										className='absolute left-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white transition hover:bg-black/75 disabled:opacity-40'
+									>
+										<ChevronLeft size={18} />
+									</button>
+									<button
+										type='button'
+										aria-label='Next image'
+										disabled={sendingImages}
+										onClick={() => setActivePreviewIndex((prev) => (prev + 1) % previewImages.length)}
+										className='absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white transition hover:bg-black/75 disabled:opacity-40'
+									>
+										<ChevronRight size={18} />
+									</button>
+									<span className='absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-2.5 py-0.5 text-xs font-medium text-white tabular-nums'>
+										{activePreviewIndex + 1} / {previewImages.length}
+									</span>
+								</>
+							)}
+							<button
+								type='button'
+								aria-label='Remove current image'
+								title='Remove image'
+								disabled={sendingImages}
+								onClick={() => removePreviewImage(previewImages[activePreviewIndex].id)}
+								className='absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white transition hover:bg-red-600 disabled:opacity-40'
+							>
+								<Trash2 size={16} />
+							</button>
+						</div>
+					)}
+
+					{/* Thumbnail strip + add more */}
+					<div className='flex items-center gap-2 overflow-x-auto py-1 [scrollbar-width:thin]'>
+						{previewImages.map((item, idx) => (
+							<div
+								key={item.id}
+								className={`relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border transition sm:h-16 sm:w-16 ${
+									idx === activePreviewIndex ? 'border-[#641368] ring-2 ring-[#641368]' : 'border-gray-200 opacity-80 hover:opacity-100'
+								}`}
+							>
+								<button
+									type='button'
+									onClick={() => setActivePreviewIndex(idx)}
+									aria-label={`Preview ${item.file.name || `image ${idx + 1}`}`}
+									className='h-full w-full'
+								>
+									<img src={item.previewUrl} alt={item.file.name || `Thumbnail ${idx + 1}`} className='h-full w-full object-cover' />
+								</button>
+								<button
+									type='button'
+									aria-label={`Remove ${item.file.name || `image ${idx + 1}`}`}
+									disabled={sendingImages}
+									onClick={(e) => {
+										e.stopPropagation();
+										removePreviewImage(item.id);
+									}}
+									className='absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/65 text-white hover:bg-red-600 disabled:opacity-40'
+								>
+									<X size={11} />
+								</button>
+							</div>
+						))}
+						{previewImages.length < MAX_ATTACHMENT_FILES && (
+							<button
+								type='button'
+								aria-label='Add more images'
+								title='Add more images'
+								disabled={sendingImages}
+								onClick={() => addMoreImageRef.current?.click()}
+								className='flex h-14 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-purple-300 bg-purple-50/60 text-xs font-medium text-[#641368] transition hover:bg-purple-100 disabled:opacity-40 sm:h-16 sm:w-16'
+							>
+								<Plus size={18} />
+								<span className='text-[10px]'>Add</span>
+							</button>
+						)}
+					</div>
+
+					{/* Caption input and Send */}
+					<div className='flex items-end gap-2'>
+						<div className='flex min-w-0 flex-1 items-center rounded-[20px] border border-gray-200 bg-white px-3 py-1 shadow-sm focus-within:border-purple-300'>
+							<AutoGrowTextarea
+								ref={captionInputRef}
+								rows={1}
+								aria-label='Image caption'
+								placeholder='Add a caption...'
+								maxLength={MAX_CAPTION_LENGTH}
+								disabled={sendingImages}
+								value={imageCaption}
+								onChange={(e) => setImageCaption(e.target.value)}
+								onSend={sendPreviewImages}
+								className='block max-h-28 min-h-9 w-full resize-none overflow-y-auto bg-transparent py-2 text-sm text-gray-900 outline-none placeholder:text-gray-500 disabled:opacity-60'
+							/>
+						</div>
+						<Button
+							type='button'
+							variant='outline'
+							disabled={sendingImages}
+							onClick={closeImagePreview}
+							className='h-10 rounded-full border-gray-200 px-3 text-gray-700'
+						>
+							Cancel
+						</Button>
+						<Button
+							type='button'
+							aria-label={sendingImages ? 'Sending images' : 'Send images'}
+							disabled={sendingImages || !previewImages.length}
+							onClick={sendPreviewImages}
+							className='flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#641368] px-4 text-white hover:bg-[#7a1a7e]'
+						>
+							{sendingImages ? <LoaderCircle className='h-4 w-4 animate-spin' /> : <MdSend size={18} />}
+							<span>{sendingImages ? 'Sending…' : 'Send'}</span>
+						</Button>
+					</div>
+					{imageCaption.length > MAX_CAPTION_LENGTH - 500 && (
+						<p className='text-right text-xs text-gray-400 tabular-nums'>
+							{imageCaption.length} / {MAX_CAPTION_LENGTH}
+						</p>
+					)}
+				</DialogContent>
+			</Dialog>
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>

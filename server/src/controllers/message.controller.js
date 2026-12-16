@@ -1,3 +1,4 @@
+const fs = require('fs/promises');
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
@@ -8,6 +9,11 @@ const { createMessage, advanceStatus } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const MAX_CONTENT_LENGTH = 4000;
+
+const cleanupUploadedFiles = async (files = []) => {
+	await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
+};
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
 // Returns one page of messages, oldest first. `before` is the id of the oldest message you already have: pass it to get
@@ -37,24 +43,33 @@ const markChatRead = asyncHandler(async (req, res) => {
 
 // POST /api/messages/attachments (multipart: chatId, content?, id?, files[])
 const sendAttachments = asyncHandler(async (req, res) => {
-	const chat = await requireChatFor(req.body.chatId, req.user._id);
 	const files = req.files || [];
-	if (!files.length) throw new HttpError(400, 'Please choose at least one file');
-	const attachments = files.map((f) => ({
-		url: `/uploads/${f.filename}`,
-		name: f.originalname,
-		kind: kindOfMime(f.mimetype),
-		mimetype: f.mimetype,
-		size: f.size,
-	}));
-	const { dto } = await createMessage({
-		chat,
-		senderId: req.user._id,
-		id: req.body.id,
-		content: String(req.body.content || '').trim().slice(0, 4000),
-		attachments,
-	});
-	res.status(201).json({ success: true, message: dto });
+	try {
+		const chat = await requireChatFor(req.body.chatId, req.user._id);
+		if (!files.length) throw new HttpError(400, 'Please choose at least one file');
+		const content = String(req.body.content || '').trim();
+		if (content.length > MAX_CONTENT_LENGTH) {
+			throw new HttpError(400, `Caption is too long (max ${MAX_CONTENT_LENGTH} characters)`);
+		}
+		const attachments = files.map((f) => ({
+			url: `/uploads/${f.filename}`,
+			name: f.originalname,
+			kind: kindOfMime(f.mimetype),
+			mimetype: f.mimetype,
+			size: f.size,
+		}));
+		const { dto } = await createMessage({
+			chat,
+			senderId: req.user._id,
+			id: req.body.id,
+			content,
+			attachments,
+		});
+		res.status(201).json({ success: true, message: dto });
+	} catch (err) {
+		await cleanupUploadedFiles(files);
+		throw err;
+	}
 });
 
 module.exports = { listMessages, markChatRead, sendAttachments };

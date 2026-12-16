@@ -133,6 +133,68 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 	assert.equal(bad.status, 400);
 });
 
+test('multiple images with caption are saved, delivered live, and shown in chat list preview', async () => {
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const id = '65f000000000000000000099';
+	const form = new FormData();
+	form.append('chatId', chatId);
+	form.append('id', id);
+	form.append('content', '  Sunset & mountains  ');
+	form.append('files', new Blob(['img1'], { type: 'image/png' }), 'sunset.png');
+	form.append('files', new Blob(['img2'], { type: 'image/jpeg' }), 'mountains.jpg');
+
+	const sent = t.waitFor(a, 'messageSent');
+	const received = t.waitFor(b, 'newMessageReceived');
+	const res = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: form });
+	assert.equal(res.status, 201);
+	const created = (await res.json()).message;
+	const [echoed, got] = await Promise.all([sent, received]);
+
+	for (const m of [created, echoed, got]) {
+		assert.equal(m._id, id);
+		assert.equal(m.content, 'Sunset & mountains');
+		assert.equal(m.attachments.length, 2);
+		assert.equal(m.attachments[0].kind, 'image');
+		assert.equal(m.attachments[0].name, 'sunset.png');
+		assert.equal(m.attachments[1].kind, 'image');
+		assert.equal(m.attachments[1].name, 'mountains.jpg');
+	}
+
+	const chats = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(chats[0].lastMessage._id, id);
+	assert.equal(chats[0].lastMessage.content, 'Sunset & mountains');
+	assert.equal(chats[0].lastMessage.hasAttachments, true);
+
+	const history = (await t.api('GET', `/messages/${chatId}`, { token: bob.token })).body.messages;
+	const saved = history.find((m) => m._id === id);
+	assert.equal(saved.content, 'Sunset & mountains');
+	assert.equal(saved.attachments.length, 2);
+});
+
+test('image upload validation rejects svg, over-long caption, too many files, and outsiders', async () => {
+	const svgForm = new FormData();
+	svgForm.append('chatId', chatId);
+	svgForm.append('files', new Blob(['<svg></svg>'], { type: 'image/svg+xml' }), 'bad.svg');
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: svgForm })).status, 400);
+
+	const longCaption = new FormData();
+	longCaption.append('chatId', chatId);
+	longCaption.append('content', 'a'.repeat(4001));
+	longCaption.append('files', new Blob(['img'], { type: 'image/png' }), 'ok.png');
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: longCaption })).status, 400);
+
+	const tooMany = new FormData();
+	tooMany.append('chatId', chatId);
+	for (let i = 0; i < 7; i++) tooMany.append('files', new Blob(['img'], { type: 'image/png' }), `img-${i}.png`);
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: tooMany })).status, 400);
+
+	const outsider = new FormData();
+	outsider.append('chatId', chatId);
+	outsider.append('content', 'sneaky');
+	outsider.append('files', new Blob(['img'], { type: 'image/png' }), 'pic.png');
+	assert.equal((await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${cat.token}` }, body: outsider })).status, 404);
+});
+
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
