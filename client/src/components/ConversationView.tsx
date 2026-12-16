@@ -33,6 +33,7 @@ import {
   composerIconClass,
 } from "~/components/chat-composer";
 import LinkifiedText from "~/components/LinkifiedText";
+import { EmojiPicker } from "~/components/EmojiPicker";
 import RenderAttachment from "~/components/RenderAttachment";
 import { useAuth } from "~/context/AuthContext";
 import { useSocket } from "~/context/SocketContext";
@@ -87,6 +88,22 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     el.scrollTo({ top: el.scrollHeight, behavior });
     stickToBottom.current = true;
     setNewMessageCount(0);
+  };
+
+  const insertEmoji = (emoji: string) => {
+    const textarea = messageInputRef.current;
+    const start = textarea?.selectionStart ?? newMessage.length;
+    const end = textarea?.selectionEnd ?? newMessage.length;
+    const next = newMessage.slice(0, start) + emoji + newMessage.slice(end);
+    setNewMessage(next);
+    if (next.trim()) notifyTyping();
+    requestAnimationFrame(() => {
+      const el = messageInputRef.current;
+      if (!el) return;
+      const cursor = start + emoji.length;
+      el.focus();
+      el.setSelectionRange(cursor, cursor);
+    });
   };
 
   // Follow new messages, unless the reader scrolled up (their own messages always scroll down).
@@ -696,6 +713,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
           onPaste={handlePaste}
           leading={
             <>
+              <EmojiPicker onSelect={insertEmoji} disabled={!partner} />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
