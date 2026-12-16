@@ -55,6 +55,7 @@ Client → server
 | `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
+| `message_reaction` | `{ chatId, messageId, emoji }` + ack `{ ok, reactions?, error? }` | add, swap, or toggle off one reaction per user |
 | `typing` / `stopTyping` | `{ chatId }` | |
 
 Server → client
@@ -64,6 +65,7 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
+| `messageReaction` | `{ chatId, messageId, reactions }` | both participants' apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
