@@ -17,6 +17,14 @@ export interface Attachment {
 	size?: number;
 }
 
+export interface ReplyPreview {
+	_id: string;
+	sender?: string;
+	content?: string;
+	attachments?: Attachment[];
+	deleted?: boolean;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -25,6 +33,7 @@ export interface Message {
 	content: string;
 	attachments?: Attachment[];
 	type?: 'text';
+	replyTo?: ReplyPreview | null;
 	status: MessageStatus;
 	createdAt: string;
 }

@@ -16,13 +16,13 @@ const partnerIdsOf = async (userId) => {
 
 /**
  * Socket events (client -> server)
- *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
- *   message_delivered { chatId, messageIds }  my app has these messages
- *   messages_read { chatId, messageIds }      I'm looking at these messages
+ *   newMessage { chatId, message, _id, replyTo? }  send a text message; `_id` is made up by the sender's app
+ *   message_delivered { chatId, messageIds }       my app has these messages
+ *   messages_read { chatId, messageIds }           I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
- *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
- *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
+ *   messageSent, newMessageReceived                a message (to the sender's apps / the receiver's apps)
+ *   messages_status { chatId, messageIds, status } ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
@@ -52,17 +52,24 @@ const setupSocket = (httpServer) => {
 		socket.on('newMessage', async (payload = {}, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
-				const content = String(payload.message ?? '').trim();
+				const data = payload && typeof payload === 'object' ? payload : {};
+				const content = String(data.message ?? '').trim();
 				if (!content) return reply({ ok: false, error: 'Message is empty' });
 				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
-				const chat = await findChatFor(payload.chatId, me);
+				const chat = await findChatFor(data.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
 				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+				await createMessage({
+					chat,
+					senderId: me,
+					id: data._id,
+					content,
+					replyTo: data.replyTo ?? null,
+				});
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
-				reply({ ok: false, error: 'Could not send the message' });
+				reply({ ok: false, error: err.status && err.status < 500 ? err.message : 'Could not send the message' });
 			}
 		});
 

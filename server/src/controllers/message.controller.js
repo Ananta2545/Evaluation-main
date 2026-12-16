@@ -1,13 +1,18 @@
+const fs = require('fs/promises');
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, hydrateReplyTargets } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+
+const cleanupUploadedFiles = async (files = []) => {
+	await Promise.all(files.map((f) => (f?.path ? fs.unlink(f.path).catch(() => {}) : Promise.resolve())));
+};
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
 // Returns one page of messages, oldest first. `before` is the id of the oldest message you already have: pass it to get
@@ -24,7 +29,9 @@ const listMessages = asyncHandler(async (req, res) => {
 	}
 	const page = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
 	const hasMore = page.length > limit;
-	const messages = page.slice(0, limit).reverse().map(toMessageDto);
+	const slice = page.slice(0, limit).reverse();
+	const replyTargets = await hydrateReplyTargets(slice, chat._id);
+	const messages = slice.map((m) => toMessageDto(m, { replyTargets, viewerId: req.user._id }));
 	res.json({ success: true, messages, hasMore });
 });
 
@@ -35,26 +42,32 @@ const markChatRead = asyncHandler(async (req, res) => {
 	res.json({ success: true, updated: updated.length });
 });
 
-// POST /api/messages/attachments (multipart: chatId, content?, id?, files[])
+// POST /api/messages/attachments (multipart: chatId, content?, id?, replyTo?, files[])
 const sendAttachments = asyncHandler(async (req, res) => {
-	const chat = await requireChatFor(req.body.chatId, req.user._id);
 	const files = req.files || [];
-	if (!files.length) throw new HttpError(400, 'Please choose at least one file');
-	const attachments = files.map((f) => ({
-		url: `/uploads/${f.filename}`,
-		name: f.originalname,
-		kind: kindOfMime(f.mimetype),
-		mimetype: f.mimetype,
-		size: f.size,
-	}));
-	const { dto } = await createMessage({
-		chat,
-		senderId: req.user._id,
-		id: req.body.id,
-		content: String(req.body.content || '').trim().slice(0, 4000),
-		attachments,
-	});
-	res.status(201).json({ success: true, message: dto });
+	try {
+		const chat = await requireChatFor(req.body.chatId, req.user._id);
+		if (!files.length) throw new HttpError(400, 'Please choose at least one file');
+		const attachments = files.map((f) => ({
+			url: `/uploads/${f.filename}`,
+			name: f.originalname,
+			kind: kindOfMime(f.mimetype),
+			mimetype: f.mimetype,
+			size: f.size,
+		}));
+		const { dto } = await createMessage({
+			chat,
+			senderId: req.user._id,
+			id: req.body.id,
+			content: String(req.body.content || '').trim().slice(0, 4000),
+			attachments,
+			replyTo: req.body.replyTo ?? null,
+		});
+		res.status(201).json({ success: true, message: dto });
+	} catch (err) {
+		await cleanupUploadedFiles(files);
+		throw err;
+	}
 });
 
 module.exports = { listMessages, markChatRead, sendAttachments };
