@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SmilePlus } from 'lucide-react';
 import type { Reaction } from '~/types';
 
@@ -6,25 +6,60 @@ const QUICK_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
 
 interface ReactionPickerButtonProps {
 	isUserMessage: boolean;
+	open?: boolean;
+	onOpenChange?: (open: boolean) => void;
 	onReact: (emoji: string) => void;
 }
 
-export const ReactionPickerButton = ({ isUserMessage, onReact }: ReactionPickerButtonProps) => {
-	const [open, setOpen] = useState(false);
+export const ReactionPickerButton = ({ isUserMessage, open: controlledOpen, onOpenChange, onReact }: ReactionPickerButtonProps) => {
+	const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+	const isControlled = controlledOpen !== undefined;
+	const open = isControlled ? controlledOpen : uncontrolledOpen;
+	const setOpen = (next: boolean) => {
+		if (!isControlled) setUncontrolledOpen(next);
+		onOpenChange?.(next);
+	};
+
+	const containerRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		if (!open) return;
+		const onOutside = (e: MouseEvent | TouchEvent) => {
+			if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+				setOpen(false);
+			}
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') setOpen(false);
+		};
+		document.addEventListener('mousedown', onOutside);
+		document.addEventListener('touchstart', onOutside);
+		document.addEventListener('keydown', onKey);
+		return () => {
+			document.removeEventListener('mousedown', onOutside);
+			document.removeEventListener('touchstart', onOutside);
+			document.removeEventListener('keydown', onKey);
+		};
+	}, [open]);
 
 	return (
-		<div className={`relative flex items-center ${isUserMessage ? 'order-first mr-1.5' : 'order-last ml-1.5'}`}>
+		<div ref={containerRef} className={`relative flex items-center ${isUserMessage ? 'order-first mr-1.5' : 'order-last ml-1.5'}`}>
 			<button
 				type='button'
 				aria-label='Add reaction'
-				onClick={() => setOpen((v) => !v)}
-				className='rounded-full p-1 text-gray-400 opacity-0 transition hover:bg-gray-100 hover:text-[#641368] focus:opacity-100 group-hover:opacity-100'
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+				className={`rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-[#641368] focus:opacity-100 ${
+					open ? 'opacity-100 text-[#641368]' : 'opacity-60 sm:opacity-0 sm:group-hover:opacity-100'
+				}`}
 			>
 				<SmilePlus className='h-4 w-4' />
 			</button>
 			{open && (
 				<div
-					className={`absolute bottom-full z-20 mb-1 flex items-center gap-1 rounded-full border border-gray-200 bg-white px-2 py-1 shadow-md ${
+					role='toolbar'
+					aria-label='Emoji reactions'
+					className={`absolute bottom-full z-20 mb-1 flex max-w-[calc(100vw-2rem)] items-center gap-1 rounded-full border border-gray-200 bg-white px-2 py-1 shadow-md ${
 						isUserMessage ? 'right-0' : 'left-0'
 					}`}
 				>

@@ -35,6 +35,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [activeReactionMessageId, setActiveReactionMessageId] = useState<string | null>(null);
+	const longPressTimer = useRef<ReturnType<typeof setTimeout>>();
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -283,11 +285,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							const canReact = msg.status !== 'sending' && msg.status !== 'failed';
+							const startLongPress = () => {
+								if (!canReact) return;
+								clearTimeout(longPressTimer.current);
+								longPressTimer.current = setTimeout(() => setActiveReactionMessageId(msg._id), 450);
+							};
+							const cancelLongPress = () => clearTimeout(longPressTimer.current);
 							return (
 								<div className={`flex flex-col ${isUserMessage ? 'items-end' : 'items-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div className={`group flex max-w-full items-center ${isUserMessage ? 'justify-end' : 'justify-start'}`}>
-										{canReact && <ReactionPickerButton isUserMessage={isUserMessage} onReact={(emoji) => reactToMessage(msg._id, emoji)} />}
+										{canReact && (
+											<ReactionPickerButton
+												isUserMessage={isUserMessage}
+												open={activeReactionMessageId === msg._id}
+												onOpenChange={(open) => setActiveReactionMessageId(open ? msg._id : null)}
+												onReact={(emoji) => reactToMessage(msg._id, emoji)}
+											/>
+										)}
 										<div
+											onTouchStart={startLongPress}
+											onTouchEnd={cancelLongPress}
+											onTouchMove={cancelLongPress}
+											onTouchCancel={cancelLongPress}
 											className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 												isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
