@@ -2,16 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { DeleteScope, Message, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
+const DELETE_TIMEOUT_MS = 10_000;
 
 type Pending = { text: string };
 
 /**
- * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
+ * Everything about one open conversation: its messages, sending (optimistic, with retry), deleting, ticks, typing.
  *
  * Sending: the message is shown at once as "sending" with an id made in the browser. The server saves it with the same
  * id and answers with `messageSent` ("sent"). No answer in 10 s -> "failed", and the retry button sends the same id again
@@ -99,6 +100,13 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	useSocketEvent<{ chatId: string; messageId: string; scope: DeleteScope; deletedAt?: string }>('messageDeleted', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) =>
+			e.scope === 'me' ? prev.filter((m) => m._id !== e.messageId) : prev.map((m) => (m._id === e.messageId ? { ...m, content: '', attachments: [], deletedAt: e.deletedAt } : m))
+		);
+	});
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -174,6 +182,25 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	/**
+	 * Not optimistic: the list changes when the server's `messageDeleted` arrives, the same way as in my other open apps
+	 * and at the other person's. Resolves to false (after telling the user why) if the message was not deleted.
+	 */
+	const deleteMessage = useCallback(
+		(messageId: string, scope: DeleteScope) =>
+			new Promise<boolean>((resolve) => {
+				const done = (error?: string) => {
+					if (error) toast.error(error);
+					resolve(!error);
+				};
+				if (!socket?.connected) return done('You are offline. Try again when you are connected.');
+				socket.timeout(DELETE_TIMEOUT_MS).emit('deleteMessage', { chatId, messageId, scope }, (err: Error | null, res?: { ok: boolean; error?: string }) =>
+					done(res?.ok ? undefined : err ? 'No answer from the server. Try again.' : res?.error || 'Could not delete the message')
+				);
+			}),
+		[socket, chatId]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +218,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, deleteMessage, notifyTyping };
 };
