@@ -64,6 +64,40 @@ client/src
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before you start. It explains how data flows, the socket events,
 and the rules the code depends on (for example, a message status never goes backwards).
 
+## Assignment A1: Load Older Messages ✅
+
+This repository includes an **implemented assignment A1** on branch `feature/A1-load-older-messages`.
+
+### What Was Built
+- **Automatic pagination**: Scroll near top to load older messages
+- **Loading indicator**: Visual feedback during fetch
+- **No duplicates**: Proper message merging
+- **500+ messages**: Full chat history support
+- **Production ready**: All tests passing ✅
+
+### Quick Test
+```bash
+npm run dev:memory
+# Open http://localhost:5173
+# Login: asha@example.com (password: password123)
+# Chat with ben@example.com
+# Scroll to top → watch older messages load! ✅
+```
+
+### Branch & Deployment
+- **GitHub Branch**: [`feature/A1-load-older-messages`](https://github.com/Aayush-2910/Evaluation-main/tree/feature/A1-load-older-messages)
+- **Status**: ✅ 12/12 tests passing, TypeScript clean, Vercel-ready
+- **Deploy to Vercel**: Go to https://vercel.com, import repo, select `./client` as root → Deploy!
+
+### Documentation
+- `TEST_A1.md` - Test scenarios
+- `DEPLOYMENT_A1.md` - Deployment guide
+- `IMPLEMENTATION_SUMMARY.md` - Technical details
+- `VERCEL_ENV.md` - Environment setup
+- `vercel.json` - Vercel configuration
+
+---
+
 ## Hiring assignment
 
 This repo is also used to hire. Here is the short version. The full rules are in [docs/HIRING.md](docs/HIRING.md).

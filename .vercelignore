@@ -1,0 +1,39 @@
+# Git files
+.git
+.gitignore
+
+# Dependencies
+node_modules
+npm-debug.log
+yarn-error.log
+
+# Server code (not needed for frontend deployment)
+server
+docker-compose.yml
+
+# Local development
+.env.local
+.env.*.local
+.DS_Store
+
+# Build outputs (we only need dist)
+*.tsbuildinfo
+
+# Documentation
+*.md
+docs/
+CONTRIBUTING.md
+
+# GitHub workflows
+.github/workflows
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+
+# Testing
+test/
+__tests__/
+coverage/

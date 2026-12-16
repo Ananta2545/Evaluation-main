@@ -26,7 +26,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, loadOlder, loadingOlder, hasMore } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -44,6 +44,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const last = messages[messages.length - 1];
 		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+	// Load older messages when scrolling to the top
+	const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+		const el = e.currentTarget;
+		stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+		
+		// When user scrolls near the top and we have more messages, load older ones
+		if (el.scrollTop < 100 && !loadingOlder && hasMore && messages.length > 0) {
+			loadOlder();
+		}
+	};
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -243,10 +254,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			<div
 				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
 				ref={bottomRef}
-				onScroll={(e) => {
-					const el = e.currentTarget;
-					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-				}}
+				onScroll={handleScroll}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
 				<style
@@ -271,6 +279,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				{!loading ? (
 					<>
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
+						{loadingOlder && (
+							<div className='flex justify-center py-4'>
+								<div className='flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm text-gray-600 shadow-sm'>
+									<LoaderCircle className='h-4 w-4 animate-spin text-purple-600' />
+									<span>Loading older messages…</span>
+								</div>
+							</div>
+						)}
+						{!hasMore && messages.length > 0 && (
+							<div className='flex justify-center py-4'>
+								<p className='rounded-lg bg-white px-4 py-2 text-xs text-gray-500 shadow-sm'>No older messages</p>
+							</div>
+						)}
 						{!error && messages.length === 0 && uploads.length === 0 && (
 							<div className='flex justify-center'>
 								<p className='rounded-lg bg-white px-4 py-2 text-sm text-gray-500 shadow-sm'>No messages yet. Say hello 👋</p>
