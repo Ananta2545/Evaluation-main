@@ -6,6 +6,7 @@ const { emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const ALLOWED_REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +58,30 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Toggles, replaces, or removes a user's emoji reaction on a message (one reaction per user per message).
+ * Emits `messageReaction` to both participants so all open tabs stay in sync.
+ */
+const toggleReaction = async ({ chat, messageId, userId, emoji }) => {
+	const cleanEmoji = String(emoji ?? '').trim();
+	if (!ALLOWED_REACTION_EMOJIS.includes(cleanEmoji)) throw new Error('Unsupported reaction emoji');
+	if (!mongoose.isValidObjectId(messageId)) throw new Error('Invalid message id');
+
+	const message = await Message.findOne({ _id: messageId, chat: chat._id });
+	if (!message) throw new Error('Message not found');
+
+	const uid = String(userId);
+	const existing = (message.reactions || []).find((r) => String(r.user) === uid);
+	const others = (message.reactions || []).filter((r) => String(r.user) !== uid);
+
+	message.reactions = existing?.emoji === cleanEmoji ? others : [...others, { user: userId, emoji: cleanEmoji }];
+	await message.save();
+
+	const { reactions } = toMessageDto(message);
+	const payload = { chatId: String(chat._id), messageId: String(message._id), reactions };
+	emitToUser(uid, 'messageReaction', payload);
+	emitToUser(otherParticipant(chat, uid), 'messageReaction', payload);
+	return reactions;
+};
+
+module.exports = { createMessage, advanceStatus, toggleReaction, ALLOWED_REACTION_EMOJIS, isOnline };
