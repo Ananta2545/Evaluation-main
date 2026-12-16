@@ -94,6 +94,23 @@ export const useConversation = (chatId: string) => {
 		setPartnerTyping(false);
 	});
 
+		// A text message was edited (by me in another tab, or by the partner). Only its text changes here; ticks stay as they are.
+	const applyEdit = useCallback((msg: Message) => {
+		setMessages((prev) => prev.map((m) => (m._id === msg._id ? { ...m, content: msg.content, editedAt: msg.editedAt } : m)));
+	}, []);
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat === chatId) applyEdit(msg);
+	});
+
+	/** Saves the new text on the server (it checks sender, 15 minutes and length). Throws with the server's message if refused. */
+	const editMessage = useCallback(
+		async (id: string, content: string) => {
+			const { data } = await api.patch(`/messages/${id}`, { content });
+			applyEdit(data.message as Message);
+		},
+		[applyEdit]
+	);
+
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
@@ -191,5 +208,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, editMessage };
 };
