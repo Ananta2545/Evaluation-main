@@ -65,7 +65,7 @@ Server → client
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
-| `isOnline` | `{ userId, online }` | people who share a chat with that user |
+| `isOnline` | `{ userId, online, lastSeenAt? }` | people who share a chat with that user (`lastSeenAt` ISO timestamp is included when `online` is `false`) |
 | `onlineUsers` | `[userId]` | the socket that just connected |
 
 ## REST API
