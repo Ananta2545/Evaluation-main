@@ -20,6 +20,14 @@ export const ChatsPage = () => {
 	const [showNewChat, setShowNewChat] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
 
+	// Refresh the list and last-seen wording at local midnight, even in an idle chat.
+	const [day, setDay] = useState(() => new Date().toDateString());
+	useEffect(() => {
+		const midnight = new Date().setHours(24, 0, 0, 0);
+		const timer = window.setTimeout(() => setDay(new Date().toDateString()), midnight - Date.now());
+		return () => window.clearTimeout(timer);
+	}, [day]);
+
 	// "typing…" in the chat list, for every chat (the open chat shows its own in the header)
 	useSocketEvent<{ chatId: string }>('typing', ({ chatId: id }) => {
 		setTyping((prev) => ({ ...prev, [id]: true }));

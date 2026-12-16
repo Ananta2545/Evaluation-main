@@ -3,46 +3,56 @@ import { io, type Socket } from 'socket.io-client';
 import { SERVER_URL } from '~/lib/api';
 import { useAuth } from './AuthContext';
 
+interface OfflinePartner {
+	userId: string;
+	lastSeenAt: string | null;
+}
+
+type Presence = { online: true } | { online: false; lastSeenAt: string | null };
+
 interface SocketValue {
 	socket: Socket | null;
 	connected: boolean;
-	/** ids of the people (that you chat with) who have the app open right now */
-	onlineUsers: Set<string>;
+	presence: ReadonlyMap<string, Presence>;
 }
 
-const SocketContext = createContext<SocketValue>({ socket: null, connected: false, onlineUsers: new Set() });
+const SocketContext = createContext<SocketValue>({ socket: null, connected: false, presence: new Map() });
 
 export const SocketProvider = ({ children }: { children: ReactNode }) => {
 	const { token, user } = useAuth();
 	const [socket, setSocket] = useState<Socket | null>(null);
 	const [connected, setConnected] = useState(false);
-	const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
+	const [presence, setPresence] = useState<Map<string, Presence>>(new Map());
 
 	useEffect(() => {
 		if (!token || !user) return;
 		const s = io(SERVER_URL || undefined, { auth: { token }, transports: ['websocket', 'polling'] });
 		s.on('connect', () => setConnected(true));
-		s.on('disconnect', () => setConnected(false));
-		s.on('onlineUsers', (ids: string[]) => setOnlineUsers(new Set(ids)));
-		s.on('isOnline', ({ userId, online }: { userId: string; online: boolean }) =>
-			setOnlineUsers((prev) => {
-				const next = new Set(prev);
-				if (online) next.add(userId);
-				else next.delete(userId);
-				return next;
-			})
-		);
+		s.on('disconnect', () => {
+			setConnected(false);
+			setPresence(new Map());
+		});
+		s.on('onlineUsers', (ids: string[], offline: OfflinePartner[] = []) => {
+			const snapshot = new Map<string, Presence>();
+			for (const id of ids) snapshot.set(id, { online: true });
+			for (const { userId, lastSeenAt } of offline) snapshot.set(userId, { online: false, lastSeenAt });
+			// A live event can arrive while the server is still fetching this snapshot.
+			setPresence((live) => new Map([...snapshot, ...live]));
+		});
+		s.on('isOnline', ({ userId, ...status }: { userId: string } & Presence) => {
+			setPresence((prev) => new Map(prev).set(userId, status));
+		});
 		setSocket(s);
 		return () => {
 			s.removeAllListeners();
 			s.close();
 			setSocket(null);
 			setConnected(false);
-			setOnlineUsers(new Set());
+			setPresence(new Map());
 		};
 	}, [token, user?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-	return <SocketContext.Provider value={{ socket, connected, onlineUsers }}>{children}</SocketContext.Provider>;
+	return <SocketContext.Provider value={{ socket, connected, presence }}>{children}</SocketContext.Provider>;
 };
 
 export const useSocket = () => useContext(SocketContext);
