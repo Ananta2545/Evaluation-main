@@ -128,4 +128,22 @@ test('rejects unauthenticated requests, unsupported emojis, bad ids, and non-par
 	assert.equal(badEmojiAck.ok, false);
 	const missingKeyAck = await new Promise((r) => a.emit('reactMessage', { messageId }, r));
 	assert.equal(missingKeyAck.ok, false);
+	const nonObjectAck = await new Promise((r) => a.emit('reactMessage', null, r));
+	assert.equal(nonObjectAck.ok, false);
+
+	// Client cannot impersonate another user by passing user / userId
+	const spoofRest = await t.api('PUT', `/messages/${messageId}/reactions`, {
+		token: ann.token,
+		body: { emoji: '👍', user: bob.user._id, userId: bob.user._id },
+	});
+	assert.equal(spoofRest.status, 200);
+	assert.equal(spoofRest.body.reactions.find((r) => r.user === ann.user._id)?.emoji, '👍');
+	assert.equal(spoofRest.body.reactions.find((r) => r.user === bob.user._id)?.emoji, '❤️');
+
+	const spoofSocket = await new Promise((r) =>
+		a.emit('reactMessage', { messageId, emoji: null, user: bob.user._id, userId: bob.user._id }, r)
+	);
+	assert.equal(spoofSocket.ok, true);
+	assert.equal(spoofSocket.reactions.some((r) => r.user === ann.user._id), false);
+	assert.equal(spoofSocket.reactions.find((r) => r.user === bob.user._id)?.emoji, '❤️');
 });

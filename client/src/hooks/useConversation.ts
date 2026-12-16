@@ -25,8 +25,8 @@ export const useConversation = (chatId: string) => {
 	const [error, setError] = useState<string | null>(null);
 	const [partnerTyping, setPartnerTyping] = useState(false);
 	const pending = useRef(new Map<string, Pending>());
-	// Maps messageId -> latest in-flight sequence so stale responses/events never overwrite newer clicks
-	const pendingReactions = useRef(new Map<string, number>());
+	// Tracks in-flight reaction updates per messageId: { seq, baseline } prevents stale acks/events or double-click rollbacks from corrupting state
+	const pendingReactions = useRef(new Map<string, { seq: number; baseline: Reaction[] }>());
 	const nextReactionSeq = useRef(0);
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
@@ -49,6 +49,7 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
+		pendingReactions.current.clear();
 		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
@@ -193,14 +194,15 @@ export const useConversation = (chatId: string) => {
 			if (!target || target.status === 'sending' || target.status === 'failed') return;
 
 			const prevReactions = target.reactions ?? [];
+			const baseline = pendingReactions.current.get(messageId)?.baseline ?? prevReactions;
 			const seq = ++nextReactionSeq.current;
-			pendingReactions.current.set(messageId, seq);
+			pendingReactions.current.set(messageId, { seq, baseline });
 
 			const others = prevReactions.filter((r) => r.user !== me);
 			setMessageReactions(messageId, emoji ? [...others, { user: me, emoji }] : others);
 
 			const finish = (reactions: Reaction[], errMsg?: string) => {
-				if (pendingReactions.current.get(messageId) !== seq) return;
+				if (pendingReactions.current.get(messageId)?.seq !== seq) return;
 				pendingReactions.current.delete(messageId);
 				setMessageReactions(messageId, reactions);
 				if (errMsg) toast.error(errMsg);
@@ -210,8 +212,8 @@ export const useConversation = (chatId: string) => {
 				socket
 					.timeout(5000)
 					.emit('reactMessage', { messageId, emoji }, (err: Error | null, res?: { ok: boolean; error?: string; reactions?: Reaction[] }) => {
-						if (err || !res?.ok) return finish(prevReactions, res?.error || 'Could not update reaction');
-						finish(res.reactions ?? prevReactions);
+						if (err || !res?.ok) return finish(baseline, res?.error || 'Could not update reaction');
+						finish(res.reactions ?? baseline);
 					});
 				return;
 			}
@@ -222,7 +224,7 @@ export const useConversation = (chatId: string) => {
 					: await api.delete(`/messages/${messageId}/reactions`);
 				finish(data.reactions as Reaction[]);
 			} catch (err) {
-				finish(prevReactions, errorMessage(err, 'Could not update reaction'));
+				finish(baseline, errorMessage(err, 'Could not update reaction'));
 			}
 		},
 		[socket, me, setMessageReactions]

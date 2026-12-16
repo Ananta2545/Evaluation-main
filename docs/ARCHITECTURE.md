@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], reactions[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], reactions[] (`{ user, emoji, createdAt }`, max 1 per user), type (`text`), status (`sent` / `delivered` / `read`) |
 
 ## Sending a message
 
@@ -82,10 +82,10 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
-| `PUT /messages/:messageId/reactions` | `{ emoji }` (`null` or `""` removes); returns updated `reactions` and emits `messageReaction` |
+| `PUT /messages/:messageId/reactions` | `{ emoji }` (`null` or `""` removes); atomically sets/replaces/removes caller's reaction and emits `messageReaction` |
 | `DELETE /messages/:messageId/reactions` | removes caller's reaction; returns updated `reactions` and emits `messageReaction` |
 
-All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
+All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`. Reaction handlers derive the actor solely from the authenticated user and verify chat participant membership via `findChatFor` (returning `404` for non-participants).
 
 ## Client
 

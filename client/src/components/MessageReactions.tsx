@@ -66,6 +66,7 @@ export const ReactionPicker = ({
 			if (e.key === 'Escape') {
 				e.preventDefault();
 				onClose();
+				triggerRef.current?.focus();
 			} else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
 				const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('button') ?? []);
 				if (!buttons.length) return;
