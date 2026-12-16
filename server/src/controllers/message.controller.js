@@ -59,10 +59,7 @@ const sendAttachments = asyncHandler(async (req, res) => {
 
 // PUT /api/messages/:messageId/reactions { emoji } (pass null or "" to remove)
 const setReaction = asyncHandler(async (req, res) => {
-	const raw = req.body?.emoji;
-	if (raw === undefined) throw new HttpError(400, 'Reaction emoji is required');
-	const emoji = raw === null || raw === '' ? null : raw;
-	const result = await setMessageReaction({ messageId: req.params.messageId, userId: req.user._id, emoji });
+	const result = await setMessageReaction({ messageId: req.params.messageId, userId: req.user._id, emoji: req.body?.emoji });
 	res.json({ success: true, ...result });
 });
 

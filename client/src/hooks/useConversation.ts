@@ -4,7 +4,6 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { Message, MessageStatus, Reaction } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
-import { applyOptimisticReaction } from '~/utils/reactions';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -26,8 +25,9 @@ export const useConversation = (chatId: string) => {
 	const [error, setError] = useState<string | null>(null);
 	const [partnerTyping, setPartnerTyping] = useState(false);
 	const pending = useRef(new Map<string, Pending>());
-	const reactionSeq = useRef(new Map<string, number>());
-	const inFlightReactions = useRef(new Set<string>());
+	// Maps messageId -> latest in-flight sequence so stale responses/events never overwrite newer clicks
+	const pendingReactions = useRef(new Map<string, number>());
+	const nextReactionSeq = useRef(0);
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
@@ -102,9 +102,13 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	const setMessageReactions = useCallback((messageId: string, reactions: Reaction[]) => {
+		setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions } : m)));
+	}, []);
+
 	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[] }>('messageReaction', (e) => {
-		if (e.chatId !== chatId || inFlightReactions.current.has(e.messageId)) return;
-		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+		if (e.chatId !== chatId || pendingReactions.current.has(e.messageId)) return;
+		setMessageReactions(e.messageId, e.reactions);
 	});
 
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
@@ -189,33 +193,25 @@ export const useConversation = (chatId: string) => {
 			if (!target || target.status === 'sending' || target.status === 'failed') return;
 
 			const prevReactions = target.reactions ?? [];
-			const seq = (reactionSeq.current.get(messageId) || 0) + 1;
-			reactionSeq.current.set(messageId, seq);
-			inFlightReactions.current.add(messageId);
+			const seq = ++nextReactionSeq.current;
+			pendingReactions.current.set(messageId, seq);
 
-			setMessages((prev) =>
-				prev.map((m) => (m._id === messageId ? { ...m, reactions: applyOptimisticReaction(m.reactions, me, emoji) } : m))
-			);
+			const others = prevReactions.filter((r) => r.user !== me);
+			setMessageReactions(messageId, emoji ? [...others, { user: me, emoji }] : others);
 
-			const commitAuthoritative = (reactions: Reaction[]) => {
-				if (reactionSeq.current.get(messageId) !== seq) return;
-				inFlightReactions.current.delete(messageId);
-				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions } : m)));
-			};
-
-			const rollback = (errMsg: string) => {
-				if (reactionSeq.current.get(messageId) !== seq) return;
-				inFlightReactions.current.delete(messageId);
-				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: prevReactions } : m)));
-				toast.error(errMsg);
+			const finish = (reactions: Reaction[], errMsg?: string) => {
+				if (pendingReactions.current.get(messageId) !== seq) return;
+				pendingReactions.current.delete(messageId);
+				setMessageReactions(messageId, reactions);
+				if (errMsg) toast.error(errMsg);
 			};
 
 			if (socket?.connected) {
 				socket
 					.timeout(5000)
 					.emit('reactMessage', { messageId, emoji }, (err: Error | null, res?: { ok: boolean; error?: string; reactions?: Reaction[] }) => {
-						if (err || !res?.ok) return rollback(res?.error || 'Could not update reaction');
-						if (res.reactions) commitAuthoritative(res.reactions);
+						if (err || !res?.ok) return finish(prevReactions, res?.error || 'Could not update reaction');
+						finish(res.reactions ?? prevReactions);
 					});
 				return;
 			}
@@ -224,12 +220,12 @@ export const useConversation = (chatId: string) => {
 				const { data } = emoji
 					? await api.put(`/messages/${messageId}/reactions`, { emoji })
 					: await api.delete(`/messages/${messageId}/reactions`);
-				commitAuthoritative(data.reactions as Reaction[]);
+				finish(data.reactions as Reaction[]);
 			} catch (err) {
-				rollback(errorMessage(err, 'Could not update reaction'));
+				finish(prevReactions, errorMessage(err, 'Could not update reaction'));
 			}
 		},
-		[socket, me]
+		[socket, me, setMessageReactions]
 	);
 
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key

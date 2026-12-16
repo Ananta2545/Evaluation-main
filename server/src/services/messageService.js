@@ -5,8 +5,8 @@ const HttpError = require('../utils/httpError');
 const { toMessageDto, toReactionDtos } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
 const { isId, findChatFor, otherParticipant } = require('../utils/chatAccess');
-const { isAllowedReaction } = require('../utils/reactions');
 
+const ALLOWED_REACTION_SET = new Set(Message.ALLOWED_REACTIONS);
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
 /**
@@ -65,7 +65,11 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
  */
 const setMessageReaction = async ({ messageId, userId, emoji }) => {
 	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
-	if (emoji !== null && !isAllowedReaction(emoji)) throw new HttpError(400, 'Unsupported reaction emoji');
+	if (emoji === undefined) throw new HttpError(400, 'Reaction emoji is required');
+	const nextEmoji = emoji === null || emoji === '' ? null : emoji;
+	if (nextEmoji !== null && (typeof nextEmoji !== 'string' || !ALLOWED_REACTION_SET.has(nextEmoji))) {
+		throw new HttpError(400, 'Unsupported reaction emoji');
+	}
 
 	const existing = await Message.findById(messageId, { _id: 1, chat: 1 }).lean();
 	if (!existing) throw new HttpError(404, 'Message not found');
@@ -81,8 +85,8 @@ const setMessageReaction = async ({ messageId, userId, emoji }) => {
 			cond: { $ne: ['$$r.user', meObjId] },
 		},
 	};
-	const nextReactionsExpr = emoji
-		? { $concatArrays: [withoutMine, [{ user: meObjId, emoji, createdAt: new Date() }]] }
+	const nextReactionsExpr = nextEmoji
+		? { $concatArrays: [withoutMine, [{ user: meObjId, emoji: nextEmoji, createdAt: new Date() }]] }
 		: withoutMine;
 
 	const updated = await Message.findOneAndUpdate(

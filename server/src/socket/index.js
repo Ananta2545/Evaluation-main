@@ -83,11 +83,7 @@ const setupSocket = (httpServer) => {
 		socket.on('reactMessage', async (payload = {}, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
-				if (!payload || typeof payload !== 'object' || !('emoji' in payload)) {
-					return reply({ ok: false, error: 'Reaction emoji is required' });
-				}
-				const emoji = payload.emoji === null || payload.emoji === '' ? null : payload.emoji;
-				const result = await setMessageReaction({ messageId: payload.messageId, userId: me, emoji });
+				const result = await setMessageReaction({ messageId: payload?.messageId, userId: me, emoji: payload?.emoji });
 				reply({ ok: true, ...result });
 			} catch (err) {
 				if (!err.status || err.status >= 500) console.error('[socket] reactMessage failed:', err.message);

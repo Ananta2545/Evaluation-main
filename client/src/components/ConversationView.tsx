@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
-import { ReactionBadges, ReactionMenu, ReactionTriggerButton } from '~/components/MessageReactions';
+import { ReactionBadges, ReactionPicker } from '~/components/MessageReactions';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
@@ -18,7 +18,6 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
-import { getMyReaction } from '~/utils/reactions';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -38,12 +37,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
 	const [openPickerId, setOpenPickerId] = useState<string | null>(null);
-	const longPressTimerRef = useRef<ReturnType<typeof setTimeout>>();
-	const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+	const longPressRef = useRef<{ timer?: ReturnType<typeof setTimeout>; x: number; y: number }>({ x: 0, y: 0 });
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	useEffect(() => () => clearTimeout(longPressTimerRef.current), []);
+	const clearLongPress = () => {
+		clearTimeout(longPressRef.current.timer);
+		longPressRef.current.timer = undefined;
+	};
+
+	const startLongPress = (messageId: string, canReact: boolean) => (e: React.PointerEvent<HTMLDivElement>) => {
+		if (!canReact || e.pointerType === 'mouse') return;
+		if ((e.target as HTMLElement)?.closest?.('a, button, input, video, audio')) return;
+		clearLongPress();
+		longPressRef.current = {
+			x: e.clientX,
+			y: e.clientY,
+			timer: setTimeout(() => {
+				setOpenPickerId(messageId);
+				longPressRef.current.timer = undefined;
+			}, 420),
+		};
+	};
+
+	const moveLongPress = (e: React.PointerEvent<HTMLDivElement>) => {
+		if (!longPressRef.current.timer) return;
+		if (Math.hypot(e.clientX - longPressRef.current.x, e.clientY - longPressRef.current.y) > 8) clearLongPress();
+	};
+
+	useEffect(() => () => clearTimeout(longPressRef.current.timer), []);
 
 	// Follow new messages, unless the reader scrolled up (a newly sent own message always scrolls down, while reaction edits do not yank scroll)
 	useLayoutEffect(() => {
@@ -292,47 +314,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							const canReact = msg.status !== 'sending' && msg.status !== 'failed';
-							const myReaction = getMyReaction(msg.reactions, user?._id ?? '');
 							const pickerOpen = openPickerId === msg._id;
-
-							const clearLongPress = () => {
-								clearTimeout(longPressTimerRef.current);
-								longPressOriginRef.current = null;
-							};
-
-							const startLongPress = (e: React.PointerEvent<HTMLDivElement>) => {
-								if (!canReact || e.pointerType === 'mouse') return;
-								if ((e.target as HTMLElement)?.closest?.('a, button, input, video, audio')) return;
-								clearLongPress();
-								longPressOriginRef.current = { x: e.clientX, y: e.clientY };
-								longPressTimerRef.current = setTimeout(() => {
-									setOpenPickerId(msg._id);
-									longPressOriginRef.current = null;
-								}, 420);
-							};
-
-							const moveLongPress = (e: React.PointerEvent<HTMLDivElement>) => {
-								const origin = longPressOriginRef.current;
-								if (!origin) return;
-								if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 8) clearLongPress();
-							};
 
 							return (
 								<div className={`group/msg relative flex flex-col ${isUserMessage ? 'items-end' : 'items-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div className='relative flex max-w-[85%] items-center gap-1.5 lg:max-w-2xl'>
-										{canReact && isUserMessage && (
-											<ReactionTriggerButton
-												open={pickerOpen}
-												onToggleOpen={() => setOpenPickerId((curr) => (curr === msg._id ? null : msg._id))}
-											/>
-										)}
+									<div className={`relative flex max-w-[85%] items-center gap-1.5 lg:max-w-2xl ${isUserMessage ? 'flex-row-reverse' : 'flex-row'}`}>
 										<div
-											onPointerDown={startLongPress}
+											onPointerDown={startLongPress(msg._id, canReact)}
 											onPointerMove={moveLongPress}
 											onPointerUp={clearLongPress}
 											onPointerCancel={clearLongPress}
 											onContextMenu={(e) => {
-												if (longPressOriginRef.current || pickerOpen) e.preventDefault();
+												if (longPressRef.current.timer || pickerOpen) e.preventDefault();
 											}}
 											className={`relative min-w-0 rounded-xl border px-4 py-3 shadow-sm ${
 												isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
@@ -375,17 +368,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												)}
 											</p>
 										</div>
-										{canReact && !isUserMessage && (
-											<ReactionTriggerButton
+										{canReact && (
+											<ReactionPicker
 												open={pickerOpen}
-												onToggleOpen={() => setOpenPickerId((curr) => (curr === msg._id ? null : msg._id))}
-											/>
-										)}
-										{pickerOpen && (
-											<ReactionMenu
+												reactions={msg.reactions}
+												myUserId={user?._id ?? ''}
 												isOwnMessage={isUserMessage}
 												openBelow={msgIndex === 0}
-												myReaction={myReaction}
+												onToggleOpen={() => setOpenPickerId((curr) => (curr === msg._id ? null : msg._id))}
 												onClose={() => setOpenPickerId(null)}
 												onSelect={(emoji) => reactToMessage(msg._id, emoji)}
 											/>

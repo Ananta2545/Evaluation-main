@@ -1,5 +1,6 @@
 const { Schema, model } = require('mongoose');
-const { ALLOWED_REACTIONS } = require('../utils/reactions');
+
+const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 const attachmentSchema = new Schema(
 	{
@@ -39,5 +40,6 @@ const messageSchema = new Schema(
 
 messageSchema.index({ chat: 1, createdAt: -1 });
 messageSchema.index({ chat: 1, sender: 1, status: 1 });
+messageSchema.statics.ALLOWED_REACTIONS = ALLOWED_REACTIONS;
 
 module.exports = model('Message', messageSchema);
