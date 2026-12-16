@@ -4,7 +4,7 @@ const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, editMessage: editMessageService } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +57,16 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PATCH /api/messages/:messageId  { content }
+// The sender changes the text of one of their own text messages (within 15 minutes). The service does every check
+// and tells both people live with `messageEdited`.
+const editMessage = asyncHandler(async (req, res) => {
+	const { dto } = await editMessageService({
+		messageId: req.params.messageId,
+		userId: req.user._id,
+		content: req.body?.content,
+	});
+	res.json({ success: true, message: dto });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, editMessage };

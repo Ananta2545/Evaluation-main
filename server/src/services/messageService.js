@@ -3,9 +3,12 @@ const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { otherParticipant, isId, findChatFor } = require('../utils/chatAccess');
+const HttpError = require('../utils/httpError');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // a sender can edit for 15 minutes
+const MAX_LENGTH = 4000; // same limit as a new message
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +60,37 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Changes the text of a message. Only its sender, only text-only messages, only within EDIT_WINDOW_MS.
+ * Both people (and the sender's other open apps) get `messageEdited` with the updated message.
+ */
+const editMessage = async ({ messageId, userId, content }) => {
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+	if (typeof content !== 'string') throw new HttpError(400, 'Message is empty');
+	const text = content.trim();
+	if (!text) throw new HttpError(400, 'Message is empty');
+	if (text.length > MAX_LENGTH) throw new HttpError(400, `Message is too long (max ${MAX_LENGTH} characters)`);
+
+	const message = await Message.findById(messageId);
+	// An outsider gets "not found", so they cannot learn that the message exists
+	const chat = message && (await findChatFor(message.chat, userId));
+	if (!message || !chat) throw new HttpError(404, 'Message not found');
+
+	if (String(message.sender) !== String(userId)) throw new HttpError(403, 'You can only edit your own messages');
+	if (message.attachments.length) throw new HttpError(400, 'Only text messages can be edited');
+	if (Date.now() - message.createdAt.getTime() > EDIT_WINDOW_MS) throw new HttpError(403, 'You can only edit a message for 15 minutes');
+
+	// Same text: nothing to store and nothing to announce
+	if (text === message.content) return { message, dto: toMessageDto(message) };
+
+	message.content = text;
+	message.editedAt = new Date();
+	await message.save();
+
+	const dto = toMessageDto(message);
+	emitToUser(userId, 'messageEdited', dto);
+	emitToUser(otherParticipant(chat, userId), 'messageEdited', dto);
+	return { message, dto };
+};
+
+module.exports = { createMessage, advanceStatus, editMessage, isOnline };

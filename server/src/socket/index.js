@@ -22,9 +22,11 @@ const partnerIdsOf = async (userId) => {
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
+ *   messageEdited <message dto>               a text message was edited (to both people's apps); the dto has the new content and editedAt
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
+ * Editing is done over REST (PATCH /api/messages/:messageId { content }), not over a socket event.
  */
 const setupSocket = (httpServer) => {
 	const io = new Server(httpServer, {
