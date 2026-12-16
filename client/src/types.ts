@@ -17,6 +17,12 @@ export interface Attachment {
 	size?: number;
 }
 
+export interface Reaction {
+	user: string;
+	emoji: string;
+	createdAt?: string;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -24,6 +30,7 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
+	reactions?: Reaction[];
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
