@@ -79,6 +79,19 @@ export const useChatInbox = (openChatId?: string) => {
 		)
 	);
 
+	// When someone goes offline, remember when they were last seen (shown in chat header).
+	useSocketEvent<{ userId: string; online: boolean; lastSeenAt?: string }>('isOnline', ({ userId, online, lastSeenAt }) => {
+		if (online || !lastSeenAt) return;
+		update((chats) =>
+			chats.map((c) => (c.partner?._id === userId ? { ...c, partner: c.partner ? { ...c.partner, lastSeenAt } : c.partner } : c))
+		);
+		if (openRef.current) {
+			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev) =>
+				prev && prev.partner?._id === userId ? { ...prev, partner: { ...prev.partner, lastSeenAt } } : prev
+			);
+		}
+	});
+
 	// the chat on screen has no unread messages
 	useEffect(() => {
 		if (openChatId) clearUnread(openChatId);

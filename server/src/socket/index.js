@@ -92,8 +92,9 @@ const setupSocket = (httpServer) => {
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open
 			try {
-				await User.updateOne({ _id: me }, { $set: { lastSeenAt: new Date() } });
-				(await partnerIdsOf(me)).forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: false }));
+				const lastSeenAt = new Date();
+				await User.updateOne({ _id: me }, { $set: { lastSeenAt } });
+				(await partnerIdsOf(me)).forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: false, lastSeenAt: lastSeenAt.toISOString() }));
 			} catch (err) {
 				console.error('[socket] disconnect cleanup failed:', err.message);
 			}

@@ -41,7 +41,7 @@ import { useConversation } from "~/hooks/useConversation";
 import { fileUrl } from "~/lib/api";
 import type { ChatSummary, Message } from "~/types";
 import { fileFormat } from "~/utils/files";
-import { formatClock } from "~/utils/format";
+import { formatClock, formatLastSeen } from "~/utils/format";
 
 const MAX_STAGED = 5;
 const personPic = "/assets/person.jpg";
@@ -400,7 +400,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                 ) : online ? (
                   "Online"
                 ) : (
-                  ""
+                  formatLastSeen(partner?.lastSeenAt)
                 )}
               </span>
             </div>
