@@ -1,4 +1,4 @@
-import type { Message } from '~/types';
+import type { LastMessage, Message } from '~/types';
 
 const statusRank: Record<string, number> = { failed: 0, sending: 1, sent: 2, delivered: 3, read: 4 };
 const rankOf = (status?: string) => statusRank[status || 'sent'] ?? 2;
@@ -6,7 +6,7 @@ const timeOf = (m: Message) => new Date(m.createdAt).getTime() || 0;
 
 /**
  * Puts new messages into a list: by id, oldest first. A message that is already there is updated, but its status never
- * goes backwards (a late "sent" must not undo "read").
+ * goes backwards (a late "sent" must not undo "read"), and a deleted message stays deleted.
  */
 export const mergeMessages = (current: Message[], incoming: Message[]) => {
 	const byId = new Map<string, Message>();
@@ -20,7 +20,7 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 			continue;
 		}
 		const status = rankOf(existing.status) > rankOf(m.status) ? existing.status : m.status;
-		byId.set(id, { ...existing, ...m, status });
+		byId.set(id, existing.deletedAt ? { ...existing, status } : { ...existing, ...m, status });
 	}
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };
@@ -32,4 +32,10 @@ export const makeMessageId = () => {
 	return timestamp + random;
 };
 
-export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');
+export const DELETED_TEXT = 'This message was deleted';
+
+// The server decides (DELETE_FOR_EVERYONE_MS in messageService.js); this only hides an option that would be refused
+const DELETE_FOR_EVERYONE_MS = 60 * 60 * 1000;
+export const canDeleteForEveryone = (m: Message) => !m.deletedAt && Date.now() - timeOf(m) < DELETE_FOR_EVERYONE_MS;
+
+export const previewOf = ({ content, hasAttachments, deletedAt }: LastMessage) => (deletedAt ? DELETED_TEXT : content || (hasAttachments ? '📎 Attachment' : ''));
