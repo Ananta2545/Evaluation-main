@@ -33,3 +33,10 @@ export const makeMessageId = () => {
 };
 
 export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');
+
+/** How long after sending the sender may still edit a message. The server enforces the same limit (messageService.js). */
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+/** A text message that the server has saved and that is still inside the edit window (the caller checks it is mine) */
+export const canEditMessage = (m: Message, now = Date.now()) =>
+	!!m.content && (m.status === 'sent' || m.status === 'delivered' || m.status === 'read') && now - new Date(m.createdAt).getTime() < EDIT_WINDOW_MS;
