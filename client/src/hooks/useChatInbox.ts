@@ -54,7 +54,7 @@ export const useChatInbox = (openChatId?: string) => {
 							: {
 									...c,
 									lastActivityAt: msg.createdAt,
-									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
+									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt, deletedAt: msg.deletedAt },
 									unreadCount: mine || looking ? c.unreadCount : (c.unreadCount || 0) + 1,
 								}
 					)
@@ -78,6 +78,9 @@ export const useChatInbox = (openChatId?: string) => {
 			chats.map((c) => (c._id === chatId && c.lastMessage?._id && messageIds.includes(c.lastMessage._id) ? { ...c, lastMessage: { ...c.lastMessage, status } } : c))
 		)
 	);
+
+	// A deleted message can change the preview and the unread count, and the message before it may not be loaded here: ask the server
+	useSocketEvent('messageDeleted', () => queryClient.invalidateQueries({ queryKey: INBOX_KEY }));
 
 	// the chat on screen has no unread messages
 	useEffect(() => {

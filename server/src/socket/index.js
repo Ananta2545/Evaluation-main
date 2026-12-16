@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, deleteMessage } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -19,10 +19,12 @@ const partnerIdsOf = async (userId) => {
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
+ *   deleteMessage { chatId, messageId, scope } scope "me" hides it from me, "everyone" empties it for both people
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
+ *   messageDeleted { chatId, messageId, scope, deletedAt? }   to my apps ("me") or to both people's apps ("everyone")
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
@@ -77,6 +79,20 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('message_delivered', statusHandler('delivered'));
 		socket.on('messages_read', statusHandler('read'));
+
+		socket.on('deleteMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				await deleteMessage({ chat, userId: me, messageId: payload.messageId, scope: payload.scope });
+				reply({ ok: true });
+			} catch (err) {
+				// An HttpError explains itself to the user; anything else is our problem
+				if (!err.status) console.error('[socket] deleteMessage failed:', err.message);
+				reply({ ok: false, error: err.status ? err.message : 'Could not delete the message' });
+			}
+		});
 
 		const typingHandler = (event) => async ({ chatId } = {}) => {
 			try {

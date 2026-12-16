@@ -11,12 +11,12 @@ const MAX_LIMIT = 100;
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
 // Returns one page of messages, oldest first. `before` is the id of the oldest message you already have: pass it to get
-// the page before that one. `hasMore` says if there are older messages still.
+// the page before that one. `hasMore` says if there are older messages still. Messages I deleted for myself are left out.
 const listMessages = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.params.chatId, req.user._id);
 	const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || DEFAULT_LIMIT, 1), MAX_LIMIT);
 
-	const filter = { chat: chat._id };
+	const filter = { chat: chat._id, deletedFor: { $ne: req.user._id } };
 	if (req.query.before) {
 		const cursor = await Message.findOne({ _id: req.query.before, chat: chat._id }, { createdAt: 1 }).lean();
 		if (!cursor) throw new HttpError(400, 'Unknown "before" message');

@@ -9,6 +9,9 @@ export interface User {
 
 export type MessageStatus = 'sending' | 'failed' | 'sent' | 'delivered' | 'read';
 
+/** Who a message is deleted for */
+export type DeleteScope = 'me' | 'everyone';
+
 export interface Attachment {
 	url: string;
 	name?: string;
@@ -27,6 +30,8 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	/** set when the sender deleted it for everyone: its text and files are gone */
+	deletedAt?: string | null;
 }
 
 export interface Partner extends User {
@@ -40,6 +45,7 @@ export interface LastMessage {
 	senderId: string;
 	status: MessageStatus;
 	createdAt: string;
+	deletedAt?: string | null;
 }
 
 export interface ChatSummary {
