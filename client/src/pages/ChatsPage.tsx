@@ -6,8 +6,10 @@ import clsx from 'clsx';
 import ChatList from '~/components/ChatList';
 import { ConversationView } from '~/components/ConversationView';
 import { NewChatDialog } from '~/components/NewChatDialog';
-import { useSocketEvent } from '~/context/SocketContext';
+import { useSocket, useSocketEvent } from '~/context/SocketContext';
+import { useAuth } from '~/context/AuthContext';
 import { useChatInbox } from '~/hooks/useChatInbox';
+import { useOutboxSync } from '~/hooks/useOutboxSync';
 import { api } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 
@@ -16,9 +18,14 @@ const TYPING_TIMEOUT_MS = 6000;
 /** The whole app after login: the chat list on the left, the open chat on the right (one at a time on a phone) */
 export const ChatsPage = () => {
 	const { chatId } = useParams();
+	const { user } = useAuth();
+	const { socket } = useSocket();
 	const { chats, loading } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
+
+	// Drains text messages queued while offline (or on a dropped connection) in order.
+	useOutboxSync(socket, user?._id);
 
 	// "typing…" in the chat list, for every chat (the open chat shows its own in the header)
 	useSocketEvent<{ chatId: string }>('typing', ({ chatId: id }) => {

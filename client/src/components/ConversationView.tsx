@@ -312,7 +312,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' aria-label='Sending' />}
 													{msg.status === 'failed' && (
 														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
 															Not sent, tap to retry
