@@ -21,7 +21,7 @@
 | Model | Fields |
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
-| Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
+| Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt, pinnedBy[], mutedBy[], archivedBy[] |
 | Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
 
 ## Sending a message
@@ -67,6 +67,7 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `chat_preferences_updated` | `{ chatId, chat }` | the requesting user's apps (`user:<id>`) |
 
 ## REST API
 
@@ -74,9 +75,10 @@ Server → client
 | --- | --- |
 | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` | accounts |
 | `GET /users?search=` | people to chat with |
-| `GET /chats` | my chats with `lastMessage` and `unreadCount` |
+| `GET /chats` | my chats with `lastMessage`, `unreadCount`, and per-user `isPinned`, `isMuted`, `isArchived` |
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |
+| `PATCH /chats/:chatId/preferences` | update per-user `{ pinned?, muted?, archived? }` |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
@@ -95,3 +97,6 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+
+
+
