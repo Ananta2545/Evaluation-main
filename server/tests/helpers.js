@@ -7,7 +7,8 @@ const setupSocket = require('../src/socket');
 
 // Boots the whole server on a throw-away in-memory MongoDB and a random port
 const startTestServer = async () => {
-	const mongod = await MongoMemoryServer.create();
+	// Additional time because it fails to run in time on my laptop
+	const mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 60000 } });
 	await mongoose.connect(mongod.getUri());
 	const server = http.createServer(createApp());
 	const io = setupSocket(server);
