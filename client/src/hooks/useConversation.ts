@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageReaction, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -28,6 +28,12 @@ export const useConversation = (chatId: string) => {
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
+	// server-confirmed reactions per message, for rolling back a failed optimistic tap without losing the other person's changes
+	const confirmedReactions = useRef(new Map<string, MessageReaction[]>());
+	// newest reaction version applied per message, so late/out-of-order live events cannot undo a newer one
+	const reactionVersions = useRef(new Map<string, number>());
+	// the latest tap per message; older acknowledgements/timeouts are ignored
+	const reactionSeq = useRef(new Map<string, number>());
 	const me = user?._id ?? '';
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
@@ -43,11 +49,24 @@ export const useConversation = (chatId: string) => {
 		[socket, chatId, me]
 	);
 
+	/** Applies a server-confirmed reaction list and remembers it as the rollback point. */
+	const applyReactionUpdate = useCallback((messageId: string, reactions: MessageReaction[], version?: number) => {
+		if (typeof version === 'number') {
+			const known = reactionVersions.current.get(messageId) ?? 0;
+			if (version < known) return;
+			reactionVersions.current.set(messageId, version);
+		}
+		confirmedReactions.current.set(messageId, reactions);
+		setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions } : m)));
+	}, []);
+
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
-		reportRead(data.messages);
+		const fetched = data.messages as Message[];
+		fetched.forEach((m) => confirmedReactions.current.set(m._id, m.reactions ?? []));
+		setMessages((prev) => mergeMessages(fetched, prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
+		reportRead(fetched);
 	}, [chatId, reportRead]);
 
 	useEffect(() => {
@@ -56,6 +75,9 @@ export const useConversation = (chatId: string) => {
 		setError(null);
 		setMessages([]);
 		setPartnerTyping(false);
+		confirmedReactions.current.clear();
+		reactionVersions.current.clear();
+		reactionSeq.current.clear();
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
 			.finally(() => !cancelled && setLoading(false));
@@ -85,13 +107,20 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<Message>('messageSent', (msg) => {
 		if (msg.chat !== chatId) return;
 		pending.current.delete(msg._id);
+		if (!confirmedReactions.current.has(msg._id)) confirmedReactions.current.set(msg._id, msg.reactions ?? []);
 		setMessages((prev) => mergeMessages(prev, [msg]));
 	});
 
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
 		if (msg.chat !== chatId) return;
+		if (!confirmedReactions.current.has(msg._id)) confirmedReactions.current.set(msg._id, msg.reactions ?? []);
 		setMessages((prev) => mergeMessages(prev, [msg]));
 		setPartnerTyping(false);
+	});
+
+	useSocketEvent<{ chatId: string; messageId: string; reactions: MessageReaction[]; version: number }>('messageReactions', (e) => {
+		if (e.chatId !== chatId) return;
+		applyReactionUpdate(e.messageId, e.reactions, e.version);
 	});
 
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
@@ -174,6 +203,45 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	/**
+	 * Adds, changes or removes my reaction right away, then confirms it with the server.
+	 * If the server refuses or does not answer, only my own reaction is put back.
+	 */
+	const react = useCallback(
+		(messageId: string, emoji: string | null) => {
+			if (!socket || !socket.connected) {
+				toast.error('You are offline');
+				return;
+			}
+			const target = messagesRef.current.find((m) => m._id === messageId);
+			if (!target) return;
+			const beforeTap = target.reactions ?? [];
+			const optimistic = beforeTap.filter((r) => r.user !== me);
+			if (emoji) optimistic.push({ user: me, emoji });
+
+			const seq = (reactionSeq.current.get(messageId) ?? 0) + 1;
+			reactionSeq.current.set(messageId, seq);
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: optimistic } : m)));
+
+			socket.timeout(SEND_TIMEOUT_MS).emit(
+				'reactToMessage',
+				{ chatId, messageId, emoji },
+				(err: Error | null, res?: { ok: boolean; error?: string; reactions?: MessageReaction[]; version?: number }) => {
+					if (reactionSeq.current.get(messageId) !== seq) return; // a newer tap took over
+					if (err || !res?.ok) {
+						// Back to the latest server-confirmed list, so the other person's live changes are kept
+						const confirmed = confirmedReactions.current.get(messageId) ?? beforeTap;
+						setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: confirmed } : m)));
+						toast.error(err ? 'Could not update reaction. Check your connection.' : res?.error || 'Could not update reaction');
+						return;
+					}
+					if (res.reactions) applyReactionUpdate(messageId, res.reactions, res.version);
+				}
+			);
+		},
+		[socket, chatId, me, applyReactionUpdate]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +259,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, react, notifyTyping };
 };
