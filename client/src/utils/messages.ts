@@ -1,4 +1,4 @@
-import type { Message } from '~/types';
+import type { Message, ReplyPreview } from '~/types';
 
 const statusRank: Record<string, number> = { failed: 0, sending: 1, sent: 2, delivered: 3, read: 4 };
 const rankOf = (status?: string) => statusRank[status || 'sent'] ?? 2;
@@ -31,5 +31,13 @@ export const makeMessageId = () => {
 	const random = Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
 	return timestamp + random;
 };
+
+export const toReplyPreview = (msg: Message): ReplyPreview => ({
+	_id: msg._id,
+	sender: msg.sender,
+	content: msg.content || '',
+	attachments: msg.attachments || [],
+	deleted: false,
+});
 
 export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');

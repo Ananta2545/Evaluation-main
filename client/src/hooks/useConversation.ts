@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, ReplyPreview } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
+const MAX_JUMP_PAGES = 15;
 
-type Pending = { text: string };
+type Pending = { text: string; replyTo?: ReplyPreview | null };
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
@@ -28,6 +29,8 @@ export const useConversation = (chatId: string) => {
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
+	const hasMoreRef = useRef(false);
+	const loadingJumpRef = useRef(false);
 	const me = user?._id ?? '';
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
@@ -46,6 +49,7 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
+		if (messagesRef.current.length === 0) hasMoreRef.current = Boolean(data.hasMore);
 		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
@@ -55,6 +59,7 @@ export const useConversation = (chatId: string) => {
 		setLoading(true);
 		setError(null);
 		setMessages([]);
+		hasMoreRef.current = false;
 		setPartnerTyping(false);
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
@@ -64,6 +69,36 @@ export const useConversation = (chatId: string) => {
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [chatId, !!socket]);
+
+	// Loads older pages via ?before= when jumping to a quoted message not yet in memory
+	const ensureMessageLoaded = useCallback(
+		async (targetId: string): Promise<boolean> => {
+			if (messagesRef.current.some((m) => m._id === targetId)) return true;
+			if (!hasMoreRef.current || loadingJumpRef.current) return false;
+			loadingJumpRef.current = true;
+			try {
+				let cursor = messagesRef.current.find((m) => m.status !== 'sending' && m.status !== 'failed')?._id;
+				for (let page = 0; page < MAX_JUMP_PAGES && cursor && hasMoreRef.current; page++) {
+					const { data } = await api.get(`/messages/${chatId}`, { params: { before: cursor } });
+					const older = (data.messages || []) as Message[];
+					hasMoreRef.current = Boolean(data.hasMore);
+					if (older.length === 0) break;
+					const nextList = mergeMessages(messagesRef.current, older);
+					messagesRef.current = nextList;
+					setMessages((prev) => mergeMessages(prev, older));
+					reportRead(older);
+					if (older.some((m) => m._id === targetId)) return true;
+					cursor = nextList.find((m) => m.status !== 'sending' && m.status !== 'failed')?._id;
+				}
+				return messagesRef.current.some((m) => m._id === targetId);
+			} catch {
+				return false;
+			} finally {
+				loadingJumpRef.current = false;
+			}
+		},
+		[chatId, reportRead]
+	);
 
 	// After a lost connection comes back, fetch what was missed meanwhile
 	useEffect(() => {
@@ -109,10 +144,14 @@ export const useConversation = (chatId: string) => {
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
 	const emitText = useCallback(
-		(id: string, text: string) => {
+		(id: string, text: string, replyTo?: ReplyPreview | null) => {
 			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
-				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
+			const payload = { chatId, message: text, _id: id, ...(replyTo?._id ? { replyTo: replyTo._id } : {}) };
+			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', payload, (err: Error | null, res?: { ok: boolean; error?: string }) => {
+				if (err || !res?.ok) {
+					setStatus(id, 'failed', ['sending']);
+					if (!err && res?.error) toast.error(res.error);
+				}
 			});
 		},
 		[socket, chatId, setStatus]
@@ -122,12 +161,13 @@ export const useConversation = (chatId: string) => {
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
 	const sendFiles = useCallback(
-		async (files: File[] | Blob, type: string) => {
+		async (files: File[] | Blob, type: string, replyTo?: ReplyPreview | null) => {
 			const list = Array.isArray(files) ? files : [files];
 			if (!list.length) return;
 			if (Array.isArray(files) && files.length > 5) return toast.info(`You can only send up to 5 ${type} at a time.`);
 			const form = new FormData();
 			form.append('chatId', chatId);
+			if (replyTo?._id) form.append('replyTo', replyTo._id);
 			if (Array.isArray(files)) files.forEach((f) => form.append('files', f));
 			else {
 				// A voice note: named after the format the browser recorded, so it plays everywhere
@@ -151,13 +191,15 @@ export const useConversation = (chatId: string) => {
 	);
 
 	const send = useCallback(
-		(text: string) => {
+		(text: string, replyTo?: ReplyPreview | null) => {
 			const content = text.trim();
 			if (!content) return;
 			const id = makeMessageId();
-			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
-			pending.current.set(id, { text: content });
-			emitText(id, content);
+			setMessages((prev) =>
+				mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, replyTo: replyTo ?? null, status: 'sending', createdAt: new Date().toISOString() }])
+			);
+			pending.current.set(id, { text: content, replyTo: replyTo ?? null });
+			emitText(id, content, replyTo);
 			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
 		},
@@ -169,7 +211,7 @@ export const useConversation = (chatId: string) => {
 			const p = pending.current.get(id);
 			if (!p) return;
 			setStatus(id, 'sending');
-			emitText(id, p.text);
+			emitText(id, p.text, p.replyTo);
 		},
 		[setStatus, emitText]
 	);
@@ -191,5 +233,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, ensureMessageLoaded };
 };
