@@ -1,5 +1,5 @@
 import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -10,6 +10,7 @@ import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
+import { ScrollToBottomButton } from '~/components/ScrollToBottomButton';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
@@ -17,6 +18,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { createUnreadTrackerState, isNearBottom, isOverflowing, reconcileMessages, resetUnreadCount } from '~/utils/scrollUnread';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -28,7 +30,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const { onlineUsers } = useSocket();
 	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
+	const contentRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const unreadTrackerRef = useRef(createUnreadTrackerState());
+	const prevUploadIdsRef = useRef<Set<string>>(new Set());
+	const programmaticScrollRef = useRef(false);
+	const lastScrollTopRef = useRef(0);
+	const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const [showScrollBottom, setShowScrollBottom] = useState(false);
+	const [newMessagesBelow, setNewMessagesBelow] = useState(0);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -37,13 +47,143 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	const clearProgrammaticScroll = useCallback(() => {
+		programmaticScrollRef.current = false;
+		if (scrollEndTimerRef.current) {
+			clearTimeout(scrollEndTimerRef.current);
+			scrollEndTimerRef.current = null;
+		}
+	}, []);
+
+	const syncBottomVisibility = useCallback((el: HTMLDivElement) => {
+		const atBottom = isNearBottom(el);
+		stickToBottom.current = atBottom;
+		if (atBottom) {
+			unreadTrackerRef.current = resetUnreadCount(unreadTrackerRef.current);
+			setNewMessagesBelow(0);
+			setShowScrollBottom(false);
+		} else {
+			setShowScrollBottom(isOverflowing(el));
+		}
+	}, []);
+
+	// Follow new messages, unless the reader scrolled up (only newly sent own messages/uploads pull back to bottom)
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
-		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
-	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+		const currentUploadIds = new Set(uploads.map((u) => u.id));
+		const hasNewUpload = uploads.some((u) => !prevUploadIdsRef.current.has(u.id));
+		prevUploadIdsRef.current = currentUploadIds;
+
+		const result = reconcileMessages(unreadTrackerRef.current, messages, {
+			loading,
+			currentUserId: user?._id ?? '',
+			atBottom: stickToBottom.current,
+		});
+		unreadTrackerRef.current = result.state;
+
+		if (loading) {
+			clearProgrammaticScroll();
+			stickToBottom.current = true;
+			setShowScrollBottom(false);
+			setNewMessagesBelow(0);
+			return;
+		}
+
+		const shouldScroll = result.isInitialBatch || stickToBottom.current || result.hasNewOwnMessage || hasNewUpload;
+		if (shouldScroll) {
+			stickToBottom.current = true;
+			setShowScrollBottom(false);
+			setNewMessagesBelow(0);
+			if (programmaticScrollRef.current && typeof el.scrollTo === 'function') {
+				el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+			} else {
+				el.scrollTop = el.scrollHeight;
+				lastScrollTopRef.current = el.scrollTop;
+			}
+			return;
+		}
+
+		if (isNearBottom(el)) {
+			syncBottomVisibility(el);
+		} else {
+			setNewMessagesBelow(result.state.unreadCount);
+			setShowScrollBottom(isOverflowing(el));
+		}
+	}, [messages, uploads, partnerTyping, loading, user?._id, clearProgrammaticScroll, syncBottomVisibility]);
+
+	// Keep pinned to the bottom when images/videos finish loading or viewport/typing bar resizes
+	useEffect(() => {
+		const el = bottomRef.current;
+		const contentEl = contentRef.current;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+
+		const observer = new ResizeObserver(() => {
+			if (programmaticScrollRef.current) return;
+			if (stickToBottom.current) {
+				el.scrollTop = el.scrollHeight;
+				lastScrollTopRef.current = el.scrollTop;
+				return;
+			}
+			syncBottomVisibility(el);
+		});
+
+		observer.observe(el);
+		if (contentEl) observer.observe(contentEl);
+		return () => observer.disconnect();
+	}, [loading, syncBottomVisibility]);
+
+	useEffect(() => () => clearProgrammaticScroll(), [clearProgrammaticScroll]);
+
+	const handleScroll = (e: UIEvent<HTMLDivElement>) => {
+		const el = e.currentTarget;
+		const currentTop = el.scrollTop;
+		const scrolledUp = currentTop < lastScrollTopRef.current - 2;
+		lastScrollTopRef.current = currentTop;
+
+		if (programmaticScrollRef.current) {
+			if (scrolledUp || isNearBottom(el)) {
+				clearProgrammaticScroll();
+				syncBottomVisibility(el);
+			} else {
+				if (scrollEndTimerRef.current) clearTimeout(scrollEndTimerRef.current);
+				scrollEndTimerRef.current = setTimeout(() => {
+					clearProgrammaticScroll();
+					const container = bottomRef.current;
+					if (container) syncBottomVisibility(container);
+				}, 250);
+			}
+			return;
+		}
+
+		syncBottomVisibility(el);
+	};
+
+	const handleScrollToBottom = () => {
+		const el = bottomRef.current;
+		if (!el) return;
+		stickToBottom.current = true;
+		unreadTrackerRef.current = resetUnreadCount(unreadTrackerRef.current);
+		setNewMessagesBelow(0);
+		setShowScrollBottom(false);
+
+		if (isNearBottom(el, 2) || typeof el.scrollTo !== 'function') {
+			clearProgrammaticScroll();
+			el.scrollTop = el.scrollHeight;
+			lastScrollTopRef.current = el.scrollTop;
+			return;
+		}
+
+		clearProgrammaticScroll();
+		programmaticScrollRef.current = true;
+		el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+		scrollEndTimerRef.current = setTimeout(() => {
+			clearProgrammaticScroll();
+			const container = bottomRef.current;
+			if (container) syncBottomVisibility(container);
+		}, 500);
+	};
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -240,18 +380,16 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				</div>
 			</div>
 
-			<div
-				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
-				ref={bottomRef}
-				onScroll={(e) => {
-					const el = e.currentTarget;
-					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-				}}
-				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
-			>
-				<style
-					dangerouslySetInnerHTML={{
-						__html: `
+			<div className='relative flex min-h-0 flex-1 flex-col'>
+				<div
+					className='min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
+					ref={bottomRef}
+					onScroll={handleScroll}
+					style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
+				>
+					<style
+						dangerouslySetInnerHTML={{
+							__html: `
             div::-webkit-scrollbar {
                 width: 6px;
             }
@@ -266,86 +404,88 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                 background: #7a1a7e;
             }
           `,
-					}}
-				/>
-				{!loading ? (
-					<>
-						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
-						{!error && messages.length === 0 && uploads.length === 0 && (
-							<div className='flex justify-center'>
-								<p className='rounded-lg bg-white px-4 py-2 text-sm text-gray-500 shadow-sm'>No messages yet. Say hello 👋</p>
-							</div>
-						)}
-						{messages.map((msg, msgIndex, list) => {
-							const isUserMessage = msg.sender === user?._id;
-							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
-							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
-							const showTail = !continuesGroup;
-							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
-										{showTail &&
-											(isUserMessage ? (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
-													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
-												</svg>
-											) : (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
-													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
-													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
-												</svg>
+						}}
+					/>
+					{!loading ? (
+						<div ref={contentRef} className='space-y-4'>
+							{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
+							{!error && messages.length === 0 && uploads.length === 0 && (
+								<div className='flex justify-center'>
+									<p className='rounded-lg bg-white px-4 py-2 text-sm text-gray-500 shadow-sm'>No messages yet. Say hello 👋</p>
+								</div>
+							)}
+							{messages.map((msg, msgIndex, list) => {
+								const isUserMessage = msg.sender === user?._id;
+								const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
+								const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
+								const showTail = !continuesGroup;
+								return (
+									<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+										<div
+											className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+												isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										>
+											{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
+											{showTail &&
+												(isUserMessage ? (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
+														<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
+													</svg>
+												) : (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
+														<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
+														{/* the bubble's grey border, continued around the tail */}
+														<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
+													</svg>
+												))}
+											{msg.attachments?.map((attachment, index) => (
+												<div className='mb-2 max-w-[100%]' key={index}>
+													<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+												</div>
 											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
-											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
-										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
-												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'failed' && (
-														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
-															Not sent, tap to retry
-														</button>
-													)}
-													{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
-													{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
-												</span>
-											)}
-										</p>
+											{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
+											{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+											<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+												<span>{formatClock(msg.createdAt)}</span>
+												{isUserMessage && (
+													<span>
+														{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'failed' && (
+															<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
+																Not sent, tap to retry
+															</button>
+														)}
+														{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
+														{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
+													</span>
+												)}
+											</p>
+										</div>
+									</div>
+								);
+							})}
+							{uploads.map((u) => (
+								<div className='flex justify-end' key={u.id}>
+									<div className='flex items-center gap-2 rounded-xl border border-[#FFE1FE] bg-[#FFE1FE]/70 px-4 py-3 text-sm text-gray-700 shadow-sm'>
+										<LoaderCircle className='h-4 w-4 animate-spin text-[#641368]' />
+										<span>Sending {u.label}…</span>
 									</div>
 								</div>
-							);
-						})}
-						{uploads.map((u) => (
-							<div className='flex justify-end' key={u.id}>
-								<div className='flex items-center gap-2 rounded-xl border border-[#FFE1FE] bg-[#FFE1FE]/70 px-4 py-3 text-sm text-gray-700 shadow-sm'>
-									<LoaderCircle className='h-4 w-4 animate-spin text-[#641368]' />
-									<span>Sending {u.label}…</span>
+							))}
+						</div>
+					) : (
+						<div className='flex flex-col items-center space-y-4'>
+							{Array.from({ length: 4 }).map((_, index) => (
+								<div key={index} className={`flex w-full ${index % 2 === 0 ? 'justify-end' : 'justify-start'}`}>
+									<Skeleton className={`h-16 w-[70%] rounded-xl ${index % 2 === 0 ? 'bg-orange-100' : 'bg-gray-100'}`} />
 								</div>
-							</div>
-						))}
-					</>
-				) : (
-					<div className='flex flex-col items-center space-y-4'>
-						{Array.from({ length: 4 }).map((_, index) => (
-							<div key={index} className={`flex w-full ${index % 2 === 0 ? 'justify-end' : 'justify-start'}`}>
-								<Skeleton className={`h-16 w-[70%] rounded-xl ${index % 2 === 0 ? 'bg-orange-100' : 'bg-gray-100'}`} />
-							</div>
-						))}
-					</div>
-				)}
+							))}
+						</div>
+					)}
+				</div>
+				<ScrollToBottomButton visible={showScrollBottom} count={newMessagesBelow} onClick={handleScrollToBottom} />
 			</div>
 
 			{/* Typing indicator bar, just above the input */}
