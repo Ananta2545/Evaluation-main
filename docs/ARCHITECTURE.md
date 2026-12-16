@@ -42,7 +42,7 @@ sender app                              server                                  
 
 - **Message ids come from the sender's app** (a MongoDB-style hex id). The message has its final id before the server sees it, so
   `messageSent` replaces the optimistic copy and a **retry can never create a duplicate**: the server stores an id once.
-- No answer within 10 s → the message becomes `failed` and shows a retry button.
+- Messages sent offline are kept and can be retried with an internet connection and will send in order.
 - **Status only moves forward** (`sent < delivered < read`). On the server `advanceStatus` filters on this; on the client `mergeMessages` does.
 - If the receiver was offline, their messages become `delivered` when they connect.
 
