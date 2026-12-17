@@ -8,6 +8,8 @@ const wrappedKeySchema = new Schema(
 		user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
 		epoch: { type: Number, required: true },
 		wrappedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+		// The wrapper's public key at that moment: the recipient needs it to open the key even if the wrapper resets theirs later
+		wrapperKey: { type: String, required: true },
 		iv: { type: String, required: true },
 		wrapped: { type: String, required: true },
 	},

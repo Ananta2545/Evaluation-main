@@ -72,7 +72,7 @@ const getChatKeys = asyncHandler(async (req, res) => {
 		success: true,
 		keyEpoch: chat.keyEpoch,
 		needsRotation: chat.needsRotation,
-		mine: chat.keys.filter((k) => idOf(k.user) === String(req.user._id)).map((k) => ({ epoch: k.epoch, wrappedBy: idOf(k.wrappedBy), iv: k.iv, wrapped: k.wrapped })),
+		mine: chat.keys.filter((k) => idOf(k.user) === String(req.user._id)).map((k) => ({ epoch: k.epoch, wrappedBy: idOf(k.wrappedBy), wrapperKey: k.wrapperKey, iv: k.iv, wrapped: k.wrapped })),
 		members: users.map((u) => ({ userId: String(u._id), publicKey: u.publicKey })),
 		// people who are in the chat but cannot read the current epoch (new device without a backup, or reset keys)
 		missing: chat.keyEpoch > 0 && !chat.needsRotation ? members.filter((m) => !haveCurrent.has(m)) : [],
@@ -84,6 +84,7 @@ const getChatKeys = asyncHandler(async (req, res) => {
 //  - epoch = keyEpoch: share the current key with members who lack it (never replaces an existing one).
 const postChatKeys = asyncHandler(async (req, res) => {
 	const me = req.user._id;
+	if (!req.user.publicKey) throw new HttpError(409, 'Create your encryption keys first');
 	const chat = await chatWithKeys(req.params.chatId, me);
 	const { epoch } = req.body;
 	if (!Number.isInteger(epoch)) throw new HttpError(400, 'Invalid key epoch');
@@ -96,7 +97,7 @@ const postChatKeys = asyncHandler(async (req, res) => {
 		const user = String(item?.user);
 		if (!members.includes(user) || seen.has(user)) throw new HttpError(400, 'Keys must be for distinct members of the chat');
 		seen.add(user);
-		return { user, epoch, wrappedBy: me, ...format.wrappedKey(item) };
+		return { user, epoch, wrappedBy: me, wrapperKey: req.user.publicKey, ...format.wrappedKey(item) };
 	});
 
 	if (epoch === chat.keyEpoch + 1) {

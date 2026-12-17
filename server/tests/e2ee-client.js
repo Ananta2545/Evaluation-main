@@ -95,7 +95,7 @@ class TestClient {
 			}
 			for (const k of st.mine) {
 				if (this.keys.has(`${chatId}:${k.epoch}`)) continue;
-				this.keys.set(`${chatId}:${k.epoch}`, await unwrap(this.identity.privateKey, publicOf[k.wrappedBy], wrapInfo(chatId, k.epoch, k.wrappedBy, this.id), k));
+				this.keys.set(`${chatId}:${k.epoch}`, await unwrap(this.identity.privateKey, k.wrapperKey, wrapInfo(chatId, k.epoch, k.wrappedBy, this.id), k));
 			}
 			const current = this.keys.get(`${chatId}:${st.keyEpoch}`);
 			if (st.missing.length && current) {

@@ -227,6 +227,11 @@ test('key loss: after a reset, the other members share the current key again; ol
 	assert.deepEqual(st.missing, [cat.user._id]);
 	assert.equal((await api(cat, 'GET', `/chats/${groupId}/keys`)).body.mine.length, 0);
 
+	// keys Cat wrapped for others before the reset still open for them: they carry the public key she had then
+	const bobsKeys = (await api(bob, 'GET', `/chats/${groupId}/keys`)).body.mine;
+	const wrappedByCat = bobsKeys.find((k) => k.wrappedBy === cat.user._id);
+	if (wrappedByCat) assert.notEqual(wrappedByCat.wrapperKey, cat.client.identity.publicKey);
+
 	// ...until another member's app notices and shares it (what the app does on opening the chat)
 	await bob.client.sync(groupId);
 	assert.deepEqual((await api(bob, 'GET', `/chats/${groupId}/keys`)).body.missing, []);
@@ -244,4 +249,18 @@ test('a reset cannot be used to take over someone else\'s chats: keys wrapped fo
 	assert.equal((await api(mallory, 'POST', `/chats/${directId}/keys`, { epoch: 1, keys: [] })).status, 404);
 	const stolen = new TestClient({ api: t.api, user: ann.user, token: mallory.token, identity: mallory.client.identity });
 	await assert.rejects(stolen.read(directId, (await messagesOf(ann, directId)).at(-1))); // not even with a valid-looking client
+});
+
+test('after the person who made a chat key resets, the others can still open it on a fresh device', async () => {
+	const gus = await t.register('Gus');
+	gus.sock = await t.socketFor(gus.token);
+	const chat = (await api(gus, 'POST', '/chats', { userId: ann.user._id })).body.chat._id;
+	await send(gus, chat, 'written under the key Gus made'); // Gus wraps the key for Ann (and himself)
+	const message = (await messagesOf(ann, chat)).at(-1);
+
+	gus.client.identity = await generateIdentity(); // Gus loses everything and starts over
+	assert.equal((await api(gus, 'PUT', '/keys/me', { publicKey: gus.client.identity.publicKey, reset: true })).status, 200);
+
+	const freshAnn = new TestClient({ api: t.api, user: ann.user, token: ann.token, identity: ann.client.identity }); // nothing cached
+	assert.equal(await freshAnn.read(chat, message), 'written under the key Gus made');
 });
