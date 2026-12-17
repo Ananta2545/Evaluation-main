@@ -6,6 +6,7 @@ const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { isEmoji, setReaction } = require('../services/reactionService');
 
 const MAX_LENGTH = 4000;
 
@@ -20,10 +21,12 @@ const partnerIdsOf = async (userId) => {
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
+ *   reactToMessage { chatId, messageId, emoji }  set, change or (emoji: null) remove my reaction
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
+ *   messageReaction { chatId, messageId, reactions, reactionsVersion }   (to both people's apps)
  *   isOnline { userId, online }, onlineUsers [ids]
  */
 const setupSocket = (httpServer) => {
@@ -63,6 +66,21 @@ const setupSocket = (httpServer) => {
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
+			}
+		});
+
+		socket.on('reactToMessage', async (payload, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const { chatId, messageId, emoji } = payload || {};
+				if (emoji !== null && !isEmoji(emoji)) return reply({ ok: false, error: 'Reaction must be a single emoji' });
+				const chat = await findChatFor(chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const found = await setReaction({ chat, userId: me, messageId, emoji });
+				reply(found ? { ok: true } : { ok: false, error: 'Message not found' });
+			} catch (err) {
+				console.error('[socket] reactToMessage failed:', err.message);
+				reply({ ok: false, error: 'Could not save the reaction' });
 			}
 		});
 

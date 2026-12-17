@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
+import { useReactions } from '~/hooks/useReactions';
 import type { Message, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
@@ -29,6 +30,7 @@ export const useConversation = (chatId: string) => {
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
 	const me = user?._id ?? '';
+	const { messages: shownMessages, react } = useReactions(chatId, me, messages, setMessages);
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
 		setMessages((prev) => prev.map((m) => (m._id === id && (!onlyIf || onlyIf.includes(m.status)) ? { ...m, status } : m)));
@@ -46,7 +48,14 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
+		setMessages((prev) => {
+			// Unsent messages stay, and so do reactions that arrived live while this page was on its way
+			const saved = new Set((data.messages as Message[]).map((m) => m._id));
+			return mergeMessages(
+				prev.filter((m) => saved.has(m._id) || m.status === 'sending' || m.status === 'failed'),
+				data.messages
+			);
+		});
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
 
@@ -191,5 +200,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages: shownMessages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react };
 };

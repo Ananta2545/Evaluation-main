@@ -17,7 +17,19 @@ export interface Attachment {
 	size?: number;
 }
 
-export interface Message {
+export interface Reaction {
+	/** the id of the person who reacted */
+	user: string;
+	emoji: string;
+}
+
+export interface ReactionState {
+	reactions?: Reaction[];
+	/** goes up on every change, see utils/reactions.ts */
+	reactionsVersion?: number;
+}
+
+export interface Message extends ReactionState {
 	_id: string;
 	chat: string;
 	/** the sender's user id */
