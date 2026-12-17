@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), editedAt |
 
 ## Sending a message
 
@@ -63,6 +63,7 @@ Server → client
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
+| `messageEdited` | message DTO | both participants' apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
@@ -79,6 +80,7 @@ Server → client
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
+| `PATCH /messages/:messageId` | edit a sender's message text within 15 minutes |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
