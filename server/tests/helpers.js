@@ -1,16 +1,19 @@
 const http = require('http');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { RedisMemoryServer } = require('redis-memory-server');
 const { io: connect } = require('socket.io-client');
 const createApp = require('../src/app');
 const setupSocket = require('../src/socket');
 
-// Boots the whole server on a throw-away in-memory MongoDB and a random port
+// Boots the whole server on a throw-away in-memory MongoDB and Redis and a random port
 const startTestServer = async () => {
-	const mongod = await MongoMemoryServer.create();
+	const [mongod, redisServer] = await Promise.all([MongoMemoryServer.create(), new RedisMemoryServer()]);
 	await mongoose.connect(mongod.getUri());
+	const [redisHost, redisPort] = await Promise.all([redisServer.getHost(), redisServer.getPort()]);
+	const redisUrl = `redis://${redisHost}:${redisPort}`;
 	const server = http.createServer(createApp());
-	const io = setupSocket(server);
+	const io = await setupSocket(server, { redisUrl });
 	await new Promise((r) => server.listen(0, r));
 	const url = `http://localhost:${server.address().port}`;
 
@@ -47,10 +50,10 @@ const startTestServer = async () => {
 
 	const stop = async () => {
 		sockets.forEach((s) => s.close());
-		io.close();
-		await new Promise((r) => server.close(r));
+		await io.shutdown();
+		if (server.listening) await new Promise((r) => server.close(r));
 		await mongoose.disconnect();
-		await mongod.stop();
+		await Promise.all([mongod.stop(), redisServer.stop()]);
 	};
 
 	return { url, api, register, socketFor, waitFor, stop };
