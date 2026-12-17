@@ -87,6 +87,11 @@ export default {
 				},
 			},
 			keyframes: {
+				'reaction-pop': {
+					'0%': { transform: 'scale(0.4)', opacity: '0' },
+					'60%': { transform: 'scale(1.18)', opacity: '1' },
+					'100%': { transform: 'scale(1)' },
+				},
 				'accordion-down': {
 					from: {
 						height: '0',
@@ -105,6 +110,7 @@ export default {
 				},
 			},
 			animation: {
+				'reaction-pop': 'reaction-pop 0.28s ease-out',
 				'accordion-down': 'accordion-down 0.2s ease-out',
 				'accordion-up': 'accordion-up 0.2s ease-out',
 			},

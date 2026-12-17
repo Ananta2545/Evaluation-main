@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), reactions[{user, emoji}], reactionsVersion |
 
 ## Sending a message
 
@@ -56,6 +56,7 @@ Client → server
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
+| `reactToMessage` | `{ chatId, messageId, emoji }` + ack `{ ok, error? }` | set or change my reaction; `emoji: null` removes it. Exactly one emoji |
 
 Server → client
 
@@ -64,9 +65,17 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
+| `messageReaction` | `{ chatId, messageId, reactions, reactionsVersion }` | both people's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+
+## Reactions
+
+- One reaction per person per message. The server replaces the person's entry in **one atomic update**, so two tabs cannot leave duplicates.
+- The event carries the **whole list**, not a change, so a repeated event does no harm. `reactionsVersion` lets the app ignore an older list.
+- The app shows my choice at once and drops that overlay when the ack arrives (or the 10 s timeout passes).
+- Reactions do not change unread counts, the chat order or the chat-list preview. `GET /messages/:chatId` returns them after a reload.
 
 ## REST API
 
