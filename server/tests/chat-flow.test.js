@@ -136,3 +136,44 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+test('going offline updates and saves the last seen timestamp', async () => {
+        const dee = await t.register('Dee');
+        const eve = await t.register('Eve');
+
+        const created = await t.api('POST', '/chats', {
+                token: dee.token,
+                body: { userId: eve.user._id },
+        });
+
+        assert.ok(created.status < 300, 'chat should be created successfully');
+
+        const deeSocket = await t.socketFor(dee.token);
+        const eveSocket = await t.socketFor(eve.token);
+
+        const offlineUpdate = t.waitFor(eveSocket, 'isOnline');
+
+        deeSocket.disconnect();
+
+        const event = await offlineUpdate;
+
+        assert.equal(event.userId, dee.user._id);
+        assert.equal(event.online, false);
+        assert.ok(event.lastSeenAt, 'offline event should include lastSeenAt');
+        assert.ok(!Number.isNaN(new Date(event.lastSeenAt).getTime()));
+
+        const { body } = await t.api('GET', '/chats', {
+                token: eve.token,
+        });
+
+        const deeChat = body.chats.find(
+                (chat) => chat.partner._id === dee.user._id
+        );
+
+        assert.ok(deeChat, 'Eve should see the chat with Dee');
+        assert.ok(deeChat.partner.lastSeenAt, 'lastSeenAt should be saved');
+
+        assert.equal(
+                new Date(deeChat.partner.lastSeenAt).getTime(),
+                new Date(event.lastSeenAt).getTime()
+        );
+});

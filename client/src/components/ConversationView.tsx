@@ -16,7 +16,7 @@ import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
-import { formatClock } from '~/utils/format';
+import { formatClock, formatListTime } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -36,6 +36,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+
+	const lastSeenText = (() => {
+		if (!partner?.lastSeenAt) return '';
+
+		const lastSeenDate = new Date(partner.lastSeenAt);
+		if (Number.isNaN(lastSeenDate.getTime())) return '';
+
+		const now = new Date();
+
+		const isToday =
+			lastSeenDate.getFullYear() === now.getFullYear() &&
+			lastSeenDate.getMonth() === now.getMonth() &&
+			lastSeenDate.getDate() === now.getDate();
+
+		if (isToday) {
+			return `last seen today at ${formatClock(lastSeenDate)}`;
+		}
+
+		const dateLabel = formatListTime(lastSeenDate);
+
+		return dateLabel ? `last seen ${dateLabel} at ${formatClock(lastSeenDate)}` : '';
+	})();
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -234,7 +256,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						/>
 						<div className='flex min-w-0 flex-1 flex-col'>
 							<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
-							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+							<span className='min-h-4 text-xs text-gray-500'>
+								{partnerTyping ? (
+									<span className='font-medium text-green-600'>typing…</span>
+								) : online ? (
+									'Online'
+								) : (
+									lastSeenText
+								)}
+							</span>
 						</div>
 					</div>
 				</div>

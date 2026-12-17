@@ -10,6 +10,12 @@ export const INBOX_KEY = ['chats'];
 const byLatest = (a: ChatSummary, b: ChatSummary) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
 const isVisible = () => document.visibilityState === 'visible';
 
+interface PresenceUpdate {
+	userId: string;
+	online: boolean;
+	lastSeenAt?: string | null;
+}
+
 /**
  * The chat list: every chat with its last message and unread count, kept up to date by the live socket events.
  * It also answers the other side: a message that arrives is reported "delivered" (my app has it), or "read" when
@@ -78,6 +84,31 @@ export const useChatInbox = (openChatId?: string) => {
 			chats.map((c) => (c._id === chatId && c.lastMessage?._id && messageIds.includes(c.lastMessage._id) ? { ...c, lastMessage: { ...c.lastMessage, status } } : c))
 		)
 	);
+
+	// update a chat partner's presence and last-seen timestamp in real time
+	useSocketEvent<PresenceUpdate>('isOnline', ({ userId, online, lastSeenAt }) => {
+		const updatePartner = (chat: ChatSummary): ChatSummary => {
+			if (chat.partner?._id !== userId) return chat;
+
+			return {
+				...chat,
+				partner: {
+					...chat.partner,
+					online,
+					...(lastSeenAt ? { lastSeenAt } : {}),
+				},
+			};
+		};
+
+		update((chats) => chats.map(updatePartner));
+
+		// Also update an individually fetched chat when it is open but absent from the inbox.
+		if (openRef.current) {
+			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (chat) =>
+				chat ? updatePartner(chat) : chat
+			);
+		}
+	});
 
 	// the chat on screen has no unread messages
 	useEffect(() => {
