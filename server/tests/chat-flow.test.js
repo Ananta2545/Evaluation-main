@@ -113,6 +113,18 @@ test('typing is passed to the other person only', async () => {
 	assert.deepEqual(await typing, { chatId, senderId: ann.user._id });
 });
 
+test('retrying an outbox message id after a lost acknowledgement does not duplicate it', async () => {
+	const a = await t.socketFor(ann.token);
+	const id = '65f000000000000000000003';
+	const payload = { chatId, message: 'queued while offline', _id: id };
+	const firstAck = await new Promise((resolve) => a.emit('newMessage', payload, resolve));
+	const retryAck = await new Promise((resolve) => a.emit('newMessage', payload, resolve));
+	assert.equal(firstAck.ok, true);
+	assert.equal(retryAck.ok, true);
+	const { body } = await t.api('GET', `/messages/${chatId}`, { token: ann.token });
+	assert.equal(body.messages.filter((message) => message._id === id).length, 1);
+});
+
 test('attachments: upload, share, and refuse a file a browser could run', async () => {
 	const b = await t.socketFor(bob.token);
 	const form = new FormData();

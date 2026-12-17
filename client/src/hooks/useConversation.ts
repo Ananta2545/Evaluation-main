@@ -4,11 +4,12 @@ import { useAuth } from "~/context/AuthContext";
 import { useSocket, useSocketEvent } from "~/context/SocketContext";
 import type { Message, MessageStatus } from "~/types";
 import { makeMessageId, mergeMessages } from "~/utils/messages";
+import { nextQueueOrder, readOutboxMessages, removeOutboxMessage, saveOutboxMessage, type OutboxMessage } from "~/utils/outbox";
 import { toast } from "sonner";
 
 const SEND_TIMEOUT_MS = 10_000;
 
-type Pending = { text: string; replyTo?: string | null };
+type Pending = OutboxMessage;
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
@@ -27,6 +28,8 @@ export const useConversation = (chatId: string) => {
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const pending = useRef(new Map<string, Pending>());
+  const flushBusy = useRef(false);
+  const flushAgain = useRef(false);
   const typingTimer = useRef<ReturnType<typeof setTimeout>>();
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
@@ -60,8 +63,22 @@ export const useConversation = (chatId: string) => {
     [socket, chatId, me],
   );
 
-  // Loads the latest page. Messages still being sent stay in the list.
+  // Hydrate the durable outbox before the first page so pending messages survive reloads.
   const load = useCallback(async () => {
+    const queued = await readOutboxMessages().catch(() => [] as OutboxMessage[]);
+    const queuedIds = new Set(queued.map((item) => item._id));
+    const freshPending = [...pending.current.values()].filter((item) => item.chatId === chatId && !queuedIds.has(item._id));
+    queued.push(...freshPending);
+    queued.forEach((item) => {
+      pending.current.set(item._id, item);
+      if (item.chatId === chatId) {
+        setMessages((prev) => mergeMessages(prev, [{
+          _id: item._id, chat: chatId, sender: me, content: item.text,
+          status: "sending", replyTo: item.replyTo ? { _id: item.replyTo, sender: "", content: "" } : null,
+          createdAt: item.createdAt,
+        } as Message]));
+      }
+    });
     const { data } = await api.get(`/messages/${chatId}`);
     setMessages((prev) =>
       mergeMessages(
@@ -71,7 +88,7 @@ export const useConversation = (chatId: string) => {
     );
     setHasMore(!!data.hasMore);
     reportRead(data.messages);
-  }, [chatId, reportRead]);
+  }, [chatId, me, reportRead]);
 
   // Loads the page before the oldest message we have. Returns true if older messages were added.
   const loadOlder = useCallback(async () => {
@@ -130,6 +147,60 @@ export const useConversation = (chatId: string) => {
     };
   }, [socket, load]);
 
+  const flushOutbox = useCallback(async () => {
+    if (!socket?.connected) return;
+    if (flushBusy.current) {
+      flushAgain.current = true;
+      return;
+    }
+    flushBusy.current = true;
+    let failed = false;
+    try {
+      const items = await readOutboxMessages().catch(() => [] as OutboxMessage[]);
+      const queuedIds = new Set(items.map((item) => item._id));
+      items.push(...[...pending.current.values()].filter((item) => item.chatId === chatId && !queuedIds.has(item._id)));
+      items.sort((a, b) => a.queuedAt - b.queuedAt);
+      for (const item of items) {
+        if (!socket.connected) break;
+        pending.current.set(item._id, item);
+        if (item.chatId === chatId) setStatus(item._id, "sending");
+        const result = await new Promise<{ ok: boolean }>((resolve) => {
+          socket.timeout(SEND_TIMEOUT_MS).emit(
+            "newMessage",
+            { chatId: item.chatId, message: item.text, _id: item._id, replyTo: item.replyTo },
+            (err: Error | null, response?: { ok: boolean }) => resolve(err ? { ok: false } : response || { ok: false }),
+          );
+        });
+        if (!result.ok) {
+          if (item.chatId === chatId) setStatus(item._id, "failed", ["sending"]);
+          failed = true;
+          break;
+        }
+        if (item.chatId === chatId) {
+          setMessages((prev) => mergeMessages(prev, [{ _id: item._id, chat: item.chatId, sender: me, content: item.text, status: "sent", createdAt: item.createdAt } as Message]));
+        }
+        await removeOutboxMessage(item._id).catch(() => {});
+        pending.current.delete(item._id);
+      }
+    } finally {
+      flushBusy.current = false;
+      if (flushAgain.current && !failed && socket.connected) {
+        flushAgain.current = false;
+        void flushOutbox();
+      } else if (failed) {
+        flushAgain.current = false;
+      }
+    }
+  }, [socket, chatId, me, setStatus]);
+
+  useEffect(() => {
+    if (!socket) return;
+    const flush = () => { void flushOutbox(); };
+    socket.on("connect", flush);
+    if (socket.connected) flush();
+    return () => { socket.off("connect", flush); };
+  }, [socket, flushOutbox]);
+
   // coming back to this tab: what arrived meanwhile is now read
   useEffect(() => {
     const onVisible = () => reportRead(messagesRef.current);
@@ -140,6 +211,7 @@ export const useConversation = (chatId: string) => {
   useSocketEvent<Message>("messageSent", (msg) => {
     if (msg.chat !== chatId) return;
     pending.current.delete(msg._id);
+    void removeOutboxMessage(msg._id).catch(() => {});
     setMessages((prev) => mergeMessages(prev, [msg]));
   });
 
@@ -358,22 +430,6 @@ export const useConversation = (chatId: string) => {
   );
   useEffect(() => () => clearTimeout(typingTimer.current), []);
 
-  const emitText = useCallback(
-    (id: string, text: string, replyTo?: string | null) => {
-      if (!socket) return setStatus(id, "failed");
-      socket
-        .timeout(SEND_TIMEOUT_MS)
-        .emit(
-          "newMessage",
-          { chatId, message: text, _id: id, replyTo: replyTo || null },
-          (err: Error | null, res?: { ok: boolean }) => {
-            if (err || !res?.ok) setStatus(id, "failed", ["sending"]);
-          },
-        );
-    },
-    [socket, chatId, setStatus],
-  );
-
   // Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
   const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
@@ -431,6 +487,7 @@ export const useConversation = (chatId: string) => {
       const content = text.trim();
       if (!content) return;
       const id = makeMessageId();
+      const queued: Pending = { _id: id, chatId, text: content, replyTo: replyTo?._id || null, createdAt: new Date().toISOString(), queuedAt: nextQueueOrder() };
       setMessages((prev) =>
         mergeMessages(prev, [
           {
@@ -440,16 +497,22 @@ export const useConversation = (chatId: string) => {
             content,
             status: "sending",
             replyTo: replyTo || null,
-            createdAt: new Date().toISOString(),
+            createdAt: queued.createdAt,
           } as any,
         ]),
       );
-      pending.current.set(id, { text: content, replyTo: replyTo?._id || null });
-      emitText(id, content, replyTo?._id || null);
+      pending.current.set(id, queued);
+      void saveOutboxMessage(queued).then(() => {
+        if (socket?.connected) void flushOutbox();
+      }).catch(() => {
+        pending.current.delete(id);
+        setStatus(id, "failed", ["sending"]);
+        toast.error("Could not save message for delivery");
+      });
       clearTimeout(typingTimer.current);
       socket?.emit("stopTyping", { chatId });
     },
-    [chatId, me, socket, emitText],
+    [chatId, me, socket, flushOutbox, setStatus],
   );
 
   const retry = useCallback(
@@ -457,9 +520,9 @@ export const useConversation = (chatId: string) => {
       const p = pending.current.get(id);
       if (!p) return;
       setStatus(id, "sending");
-      emitText(id, p.text, p.replyTo || null);
+      void saveOutboxMessage(p).then(() => flushOutbox()).catch(() => setStatus(id, "failed", ["sending"]));
     },
-    [setStatus, emitText],
+    [setStatus, flushOutbox],
   );
 
   // "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key

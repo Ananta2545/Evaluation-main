@@ -64,6 +64,8 @@ sender app                              server                                  
 - **Status only moves forward** (`sent < delivered < read`). On the server `advanceStatus` filters on this; on the client `mergeMessages` does.
 - If the receiver was offline, their messages become `delivered` when they connect.
 
+**Offline outbox (C2):** text messages are written to IndexedDB with their client-generated id, chat id, text, reply target and enqueue order before sending. The outbox flushes messages across chats oldest-first, one acknowledgement at a time; a disconnect or failed acknowledgement leaves that message and later messages queued. Reload hydrates queued text messages as `sending`, and the outbox flushes when the socket reconnects. The server stores a client message id once, so retries after a lost acknowledgement cannot create duplicates. This outbox currently covers text messages; attachment uploads remain on the existing upload flow.
+
 ## Socket events
 
 Client → server
