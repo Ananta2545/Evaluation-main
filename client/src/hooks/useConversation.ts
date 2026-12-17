@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
-import { makeMessageId, mergeMessages } from '~/utils/messages';
+import type { Message, MessageStatus, ReactionEvent } from '~/types';
+import { countsOf, makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -108,6 +108,12 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
+	// Live reactions from either participant: replace that message's list with the server's truth.
+	useSocketEvent<ReactionEvent>('message_reaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions, reactionCounts: e.reactionCounts } : m)));
+	});
+
 	const emitText = useCallback(
 		(id: string, text: string) => {
 			if (!socket) return setStatus(id, 'failed');
@@ -191,5 +197,58 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	const reactionPending = useRef(new Set<string>());
+
+	/**
+	 * Sets my reaction idempotently: a new emoji appears, another one switches,
+	 * and re-picking my current emoji keeps it (removal uses removeReaction).
+	 * Guards against double-submits; a failure rolls back to the server truth.
+	 */
+	const setReaction = useCallback(
+		async (messageId: string, emoji: string) => {
+			if (reactionPending.current.has(messageId)) return;
+			const current = messagesRef.current.find((m) => m._id === messageId);
+			if (!current || current.status === 'sending' || current.status === 'failed') return;
+			if (current.reactions?.find((r) => r.user === me)?.emoji === emoji) return;
+			reactionPending.current.add(messageId);
+			const next = [...(current.reactions || []).filter((r) => r.user !== me), { user: me, emoji }];
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: next, reactionCounts: countsOf(next) } : m)));
+			try {
+				const { data } = await api.put(`/messages/${messageId}/reaction`, { emoji });
+				const serverMessage = data.message as Message;
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: serverMessage.reactions, reactionCounts: serverMessage.reactionCounts } : m)));
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not save your reaction'));
+				load().catch(() => {});
+			} finally {
+				reactionPending.current.delete(messageId);
+			}
+		},
+		[me, load]
+	);
+
+	/** Removes only my reaction; other participants' reactions are untouched. */
+	const removeReaction = useCallback(
+		async (messageId: string) => {
+			if (reactionPending.current.has(messageId)) return;
+			const current = messagesRef.current.find((m) => m._id === messageId);
+			if (!current || !current.reactions?.some((r) => r.user === me)) return;
+			reactionPending.current.add(messageId);
+			const next = (current.reactions || []).filter((r) => r.user !== me);
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: next, reactionCounts: countsOf(next) } : m)));
+			try {
+				const { data } = await api.delete(`/messages/${messageId}/reaction`);
+				const serverMessage = data.message as Message;
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: serverMessage.reactions, reactionCounts: serverMessage.reactionCounts } : m)));
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not remove your reaction'));
+				load().catch(() => {});
+			} finally {
+				reactionPending.current.delete(messageId);
+			}
+		},
+		[me, load]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, setReaction, removeReaction };
 };

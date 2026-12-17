@@ -25,6 +25,57 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };
 
+/** The six quick picks in the reaction toolbar; matches the server's ALLOWED_REACTIONS order. */
+export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+/** Curated extended set for the full emoji selector (no extra dependency). */
+export interface EmojiCategory {
+	id: string;
+	label: string;
+	emojis: string[];
+}
+
+export const EMOJI_CATEGORIES: EmojiCategory[] = [
+	{ id: 'smileys', label: 'Smileys', emojis: ['😀', '😁', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😅', '😭', '😮', '😢', '😡', '🥳', '😴'] },
+	{ id: 'gestures', label: 'Gestures', emojis: ['👍', '👎', '👏', '🙌', '🙏', '💪', '👋', '✌️', '🤝', '👀', '🫶', '❤️‍🔥'] },
+	{ id: 'hearts', label: 'Hearts', emojis: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '💔', '💯', '💖', '💘'] },
+	{ id: 'objects', label: 'Objects', emojis: ['🎉', '🎂', '🎁', '⚽', '🚗', '✈️', '💡', '📚', '☕', '🍕', '🌹', '🔥'] },
+	{ id: 'nature', label: 'Nature', emojis: ['🌞', '🌙', '⭐', '🌈', '🔥', '💧', '🌊', '🌳', '🌸', '🐶', '🐱', '🦋'] },
+];
+
+export const ALL_PICKER_EMOJIS: string[] = [...new Set(EMOJI_CATEGORIES.flatMap((c) => c.emojis))];
+
+/** Case-insensitive substring search over a small keyword map plus the raw emoji. */
+const EMOJI_KEYWORDS: Record<string, string> = {
+	'👍': 'thumbs up like yes approve',
+	'❤️': 'heart love red',
+	'😂': 'laugh funny joy tears',
+	'😮': 'wow surprised open mouth',
+	'😢': 'cry sad tears',
+	'🙏': 'pray please thanks folded hands',
+	'🎉': 'party celebration tada',
+	'🔥': 'fire lit hot',
+	'💯': 'hundred perfect score',
+	'😍': 'love heart eyes',
+	'🤔': 'thinking hmm',
+	'👏': 'clap applause',
+};
+
+export const searchEmojis = (query: string): string[] => {
+	const q = query.trim().toLowerCase();
+	if (!q) return ALL_PICKER_EMOJIS;
+	return ALL_PICKER_EMOJIS.filter((e) => EMOJI_KEYWORDS[e]?.includes(q) ?? false);
+};
+
+export const countsOf = (reactions?: { emoji: string }[]) => {
+	const counts: Record<string, number> = {};
+	for (const r of reactions || []) counts[r.emoji] = (counts[r.emoji] || 0) + 1;
+	return counts;
+};
+
+export const myReactionOf = (reactions?: { user: string; emoji: string }[], me?: string) => reactions?.find((r) => r.user === me)?.emoji ?? null;
+
 /** A MongoDB-style id made in the browser, so a message has its final id before the server has seen it (see README: "message ids") */
 export const makeMessageId = () => {
 	const timestamp = Math.floor(Date.now() / 1000).toString(16).padStart(8, '0');

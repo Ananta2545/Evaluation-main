@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
+import { AnchoredPanel, FullEmojiPicker, QuickReactionToolbar, ReactionBadges, ReactionDetails, ReactionTrigger, type PanelAnchor, type ReactionPerson } from '~/components/MessageReactions';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
@@ -17,6 +18,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { myReactionOf } from '~/utils/messages';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +28,110 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, setReaction, removeReaction } = useConversation(chat._id);
+	const [pickerFor, setPickerFor] = useState<string | null>(null);
+	const [pickerMode, setPickerMode] = useState<'quick' | 'full'>('quick');
+	const [pickerPlace, setPickerPlace] = useState<'above' | 'below'>('above');
+	const [detailsFor, setDetailsFor] = useState<{ messageId: string; emoji: string } | null>(null);
+	const [anchorRect, setAnchorRect] = useState<PanelAnchor | null>(null);
+	const triggerRefs = useRef(new Map<string, HTMLDivElement>());
+	useEffect(() => {
+		setPickerFor(null);
+		setPickerMode('quick');
+		setDetailsFor(null);
+	}, [chat._id]);
+
+	const rectOf = (anchor?: HTMLElement | null): PanelAnchor | null => {
+		if (!anchor) return null;
+		const r = anchor.getBoundingClientRect();
+		return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+	};
+
+	const openPicker = (messageId: string, anchor?: HTMLElement | null) => {
+		setDetailsFor(null);
+		setAnchorRect(rectOf(anchor));
+		setPickerMode('quick');
+		// Place below when the bubble sits near the top of the list, else above.
+		let place: 'above' | 'below' = 'above';
+		const scroller = bottomRef.current;
+		if (anchor && scroller) {
+			const a = anchor.getBoundingClientRect();
+			const s = scroller.getBoundingClientRect();
+			if (a.top - s.top < 170) place = 'below';
+		}
+		setPickerPlace(place);
+		setPickerFor(messageId);
+	};
+	useEffect(() => {
+		if (!pickerFor && !detailsFor) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const t = e.target as HTMLElement;
+			if (t.closest('[role="dialog"]') || t.closest('[data-reaction-toggle]')) return;
+			setPickerFor(null);
+			setPickerMode('quick');
+			setDetailsFor(null);
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				setPickerFor(null);
+				setPickerMode('quick');
+				setDetailsFor(null);
+			}
+		};
+		document.addEventListener('pointerdown', onPointerDown);
+		document.addEventListener('keydown', onKey);
+		return () => {
+			document.removeEventListener('pointerdown', onPointerDown);
+			document.removeEventListener('keydown', onKey);
+		};
+	}, [pickerFor, detailsFor]);
+	useEffect(() => {
+		if ((!pickerFor && !detailsFor) || !anchorRect) return;
+		let raf = 0;
+		const sync = () => {
+			cancelAnimationFrame(raf);
+			raf = requestAnimationFrame(() => {
+				const id = pickerFor ?? detailsFor?.messageId;
+				const el = id ? triggerRefs.current.get(id) : null;
+				if (!el) return;
+				const r = el.getBoundingClientRect();
+				if (r.bottom < 0 || r.top > window.innerHeight) {
+					setPickerFor(null);
+					setDetailsFor(null);
+					return;
+				}
+				setAnchorRect({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+			});
+		};
+		window.addEventListener('scroll', sync, true);
+		window.addEventListener('resize', sync);
+		return () => {
+			window.removeEventListener('scroll', sync, true);
+			window.removeEventListener('resize', sync);
+			cancelAnimationFrame(raf);
+		};
+	}, [pickerFor, detailsFor, anchorRect === null]);
+	// Long-press support: each bubble registers show/cancel handlers here.
+	const longPress = useRef<{ id: string | null; timer: ReturnType<typeof setTimeout> | null; x: number; y: number }>({ id: null, timer: null, x: 0, y: 0 });
+	const cancelLongPress = () => {
+		if (longPress.current.timer) clearTimeout(longPress.current.timer);
+		longPress.current = { id: null, timer: null, x: 0, y: 0 };
+	};
+	const beginLongPress = (messageId: string, reactable: boolean, anchor: HTMLElement | null) => (e: React.TouchEvent) => {
+		if (!reactable) return;
+		const t = e.touches[0];
+		cancelLongPress();
+		longPress.current = { id: messageId, timer: null, x: t.clientX, y: t.clientY };
+		longPress.current.timer = setTimeout(() => {
+			openPicker(messageId, anchor);
+			longPress.current = { id: null, timer: null, x: 0, y: 0 };
+		}, 480);
+	};
+	const trackLongPress = (e: React.TouchEvent) => {
+		const t = e.touches[0];
+		if (!longPress.current.timer || !t) return;
+		if (Math.hypot(t.clientX - longPress.current.x, t.clientY - longPress.current.y) > 12) cancelLongPress();
+	};
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -281,14 +386,45 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const reactable = msg.status !== 'sending' && msg.status !== 'failed';
+							const myReaction = myReactionOf(msg.reactions, user?._id);
+						const peopleFor = (emoji: string): ReactionPerson[] =>
+							(msg.reactions || [])
+								.filter((r) => r.emoji === emoji)
+								.map((r) => {
+									const isMe = r.user === user?._id;
+									if (isMe) return { id: r.user, name: user?.name || 'You', avatarUrl: user?.avatarUrl ?? null, isMe: true };
+									if (partner && r.user === partner._id)
+										return { id: r.user, name: partner.name || 'User', avatarUrl: partner.avatarUrl ?? null, isMe: false };
+									return { id: r.user, name: 'User', avatarUrl: null, isMe: false };
+								});
+						const anchorOf = () => triggerRefs.current.get(msg._id) ?? null;
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										ref={(el) => {
+											if (el) triggerRefs.current.set(msg._id, el);
+											else triggerRefs.current.delete(msg._id);
+										}}
+										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										onDoubleClick={() => reactable && (pickerFor === msg._id ? setPickerFor(null) : openPicker(msg._id, anchorOf()))}
+									onTouchStart={beginLongPress(msg._id, reactable, anchorOf())}
+									onTouchMove={trackLongPress}
+									onTouchEnd={cancelLongPress}
+									onTouchCancel={cancelLongPress}
 									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
+										{reactable ? (
+										<span className='absolute -top-2.5 right-2 z-20' onClick={(e) => e.stopPropagation()}>
+											<ReactionTrigger
+												label={myReaction ? `Change your reaction (currently ${myReaction})` : 'Add reaction'}
+												expanded={pickerFor === msg._id}
+												onOpen={() => (pickerFor === msg._id ? setPickerFor(null) : openPicker(msg._id, anchorOf()))}
+											/>
+										</span>
+									) : null}
+									{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
 											(isUserMessage ? (
 												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
@@ -308,6 +444,70 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										<ReactionBadges message={msg} me={user?._id ?? ''} onInspect={(emoji) => {
+											if (detailsFor?.messageId === msg._id && detailsFor.emoji === emoji) {
+												setDetailsFor(null);
+												return;
+											}
+											const a = anchorOf();
+											const s = bottomRef.current;
+											if (a && s) {
+												const ar = a.getBoundingClientRect();
+												const sr = s.getBoundingClientRect();
+												setPickerPlace(ar.top - sr.top < 190 ? 'below' : 'above');
+											}
+											setAnchorRect(rectOf(a));
+											setPickerFor(null);
+											setPickerMode('quick');
+											setDetailsFor({ messageId: msg._id, emoji });
+										}} />
+										{pickerFor === msg._id && reactable && pickerMode === 'quick' && anchorRect && (
+											<AnchoredPanel anchor={anchorRect} place={pickerPlace} measureKey={`quick-${msg._id}`}>
+												<QuickReactionToolbar
+													messageId={msg._id}
+													current={myReaction}
+													onPick={(id, emoji) => {
+														setReaction(id, emoji);
+														setPickerFor(null);
+														setPickerMode('quick');
+													}}
+													onOpenFull={() => setPickerMode('full')}
+													onClose={() => {
+														setPickerFor(null);
+														setPickerMode('quick');
+													}}
+												/>
+											</AnchoredPanel>
+										)}
+										{pickerFor === msg._id && reactable && pickerMode === 'full' && anchorRect && (
+											<AnchoredPanel anchor={anchorRect} place={pickerPlace} measureKey={`full-${msg._id}`}>
+												<FullEmojiPicker
+													onPick={(emoji) => {
+													setReaction(msg._id, emoji);
+													setPickerFor(null);
+													setPickerMode('quick');
+												}}
+												onClose={() => {
+													setPickerFor(null);
+													setPickerMode('quick');
+												}}
+											/>
+											</AnchoredPanel>
+										)}
+										{detailsFor?.messageId === msg._id && (msg.reactions || []).some((r) => r.emoji === detailsFor.emoji) && anchorRect && (
+											<AnchoredPanel anchor={anchorRect} place={pickerPlace} measureKey={`details-${msg._id}-${detailsFor.emoji}-${(msg.reactions || []).length}`}>
+												<ReactionDetails
+													emoji={detailsFor.emoji}
+													count={(msg.reactions || []).filter((r) => r.emoji === detailsFor.emoji).length}
+													people={peopleFor(detailsFor.emoji)}
+													onRemove={() => {
+													removeReaction(msg._id);
+													setDetailsFor(null);
+												}}
+												onClose={() => setDetailsFor(null)}
+											/>
+											</AnchoredPanel>
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (

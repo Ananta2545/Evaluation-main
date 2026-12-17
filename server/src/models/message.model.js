@@ -1,5 +1,14 @@
 const { Schema, model } = require('mongoose');
 
+const reactionSchema = new Schema(
+	{
+		user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+		// One entry per person per message (enforced by the update in messageService, which is atomic)
+		emoji: { type: String, required: true, maxlength: 16 },
+	},
+	{ _id: false }
+);
+
 const attachmentSchema = new Schema(
 	{
 		url: { type: String, required: true },
@@ -22,6 +31,8 @@ const messageSchema = new Schema(
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
+		// Message reactions (B2): at most one emoji per person, changeable and removable
+		reactions: { type: [reactionSchema], default: [] },
 	},
 	{ timestamps: true }
 );

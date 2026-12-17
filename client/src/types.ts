@@ -17,6 +17,11 @@ export interface Attachment {
 	size?: number;
 }
 
+export interface Reaction {
+	user: string;
+	emoji: string;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -27,6 +32,16 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	/** one entry per person per message; the server enforces the "one per person" rule */
+	reactions?: Reaction[];
+	reactionCounts?: Record<string, number>;
+}
+
+export interface ReactionEvent {
+	chatId: string;
+	messageId: string;
+	reactions: Reaction[];
+	reactionCounts: Record<string, number>;
 }
 
 export interface Partner extends User {
