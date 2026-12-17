@@ -40,6 +40,8 @@ compound text index `{ chat: 1, content: 'text' }` scopes the search to one chat
 with only punctuation) use a safely escaped regex instead. Globally deleted and "deleted for me" messages are skipped.
 The client highlights matches in loaded bubbles and can jump to (and load) messages that were not in the open page.
 
+**Voice notes (C1):** recordings use the browser's supported `MediaRecorder` format (WebM/Opus in Chrome, MP4 where Safari supports it). On touch devices, press and hold the microphone to record; releasing opens the existing preview, while sliding at least 70px up or 80px left and releasing discards the recording. If microphone permission resolves after release, its stream is stopped without creating a message. The audio bubble shows a stable decorative waveform with progress and stores its playback time in local storage by attachment URL; playback from the end resets the saved position.
+
 ## Sending a message
 
 ```

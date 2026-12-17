@@ -394,6 +394,13 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   const recordedChunksRef = useRef<Blob[]>([]);
   const sendWhenStoppedRef = useRef(false);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const micButtonRef = useRef<HTMLButtonElement>(null);
+  const holdActiveRef = useRef(false);
+  const holdCancelledRef = useRef(false);
+  const holdPendingRef = useRef(false);
+  const holdPointerIdRef = useRef<number | null>(null);
+  const pendingHoldCancelledRef = useRef(false);
+  const [holdToCancel, setHoldToCancel] = useState(false);
   const onOpen = () => setIsOpen(true);
   const onClose = () => setIsOpen(false);
 
@@ -406,6 +413,16 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       mediaStreamRef.current = stream;
+      if (holdPendingRef.current && !holdActiveRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+        holdPendingRef.current = false;
+        if (pendingHoldCancelledRef.current) {
+          pendingHoldCancelledRef.current = false;
+          holdCancelledRef.current = false;
+        }
+        return;
+      }
       const preferred = [
         "audio/webm;codecs=opus",
         "audio/webm",
@@ -431,6 +448,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
         const blob = new Blob(recordedChunksRef.current, { type });
         recordedChunksRef.current = [];
         if (blob.size === 0) return;
+        if (holdCancelledRef.current) {
+          holdCancelledRef.current = false;
+          sendWhenStoppedRef.current = false;
+          return;
+        }
         if (sendWhenStoppedRef.current) {
           sendWhenStoppedRef.current = false;
           const replyToId = replyToRef.current?._id || null;
@@ -491,6 +513,40 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     setRecording(false);
     if (recordingIntervalRef.current)
       clearInterval(recordingIntervalRef.current);
+  };
+
+  const updateHoldGesture = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (holdPointerIdRef.current !== event.pointerId || !holdActiveRef.current) return;
+    const rect = micButtonRef.current?.getBoundingClientRect();
+    const cancel = !!rect && (event.clientX < rect.left - 80 || event.clientY < rect.top - 70);
+    holdCancelledRef.current = cancel;
+    setHoldToCancel(cancel);
+  };
+
+  const beginHoldRecording = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.pointerType === "mouse") return;
+    event.preventDefault();
+    holdPointerIdRef.current = event.pointerId;
+    holdActiveRef.current = true;
+    holdPendingRef.current = true;
+    pendingHoldCancelledRef.current = false;
+    holdCancelledRef.current = false;
+    setHoldToCancel(false);
+    micButtonRef.current?.setPointerCapture(event.pointerId);
+    void startRecording();
+  };
+
+  const endHoldRecording = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (holdPointerIdRef.current !== event.pointerId || !holdActiveRef.current) return;
+    updateHoldGesture(event);
+    const discard = holdCancelledRef.current;
+    if (holdPendingRef.current) pendingHoldCancelledRef.current = discard;
+    holdActiveRef.current = false;
+    holdPendingRef.current = false;
+    holdPointerIdRef.current = null;
+    setHoldToCancel(false);
+    if (discard) cancelRecording();
+    else if (recording) stopRecording(false);
   };
 
   // Discard the recording (while recording, or from the preview)
@@ -1462,7 +1518,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                 type="button"
                 aria-label="Record voice message"
                 title="Record voice message"
-                onClick={startRecording}
+                ref={micButtonRef}
+                onClick={() => { if (!recording) void startRecording(); }}
+                onPointerDown={beginHoldRecording}
+                onPointerMove={updateHoldGesture}
+                onPointerUp={endHoldRecording}
+                onPointerCancel={endHoldRecording}
                 className={`${composerActionClass} sm:bg-transparent sm:text-gray-500 sm:shadow-none sm:hover:bg-gray-100 sm:hover:text-purple-700 sm:[&_svg]:size-[22px]`}
               >
                 <MdMic />
@@ -1536,6 +1597,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
           </div>
         </DialogContent>
       </Dialog>
+      {recording && holdPointerIdRef.current !== null && (
+        <div className={`fixed bottom-24 left-1/2 z-[250] -translate-x-1/2 rounded-full px-4 py-2 text-sm font-medium text-white shadow-lg ${holdToCancel ? "bg-red-600" : "bg-gray-900/85"}`}>
+          {holdToCancel ? "Release to cancel" : "Recording · slide up or left to cancel"}
+        </div>
+      )}
     </div>
   );
 };

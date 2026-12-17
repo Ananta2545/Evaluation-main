@@ -15,6 +15,30 @@ interface RenderAttachmentProps {
  * Seeking far past the end once makes the browser work the real duration out; then go back to the start.
  */
 const SPEEDS = [1, 1.5, 2];
+const WAVEFORM_BARS = 40;
+
+const savedTimeKey = (url: string) => `vedaz-audio-time:${url}`;
+const readSavedTime = (url: string) => {
+	try { return Number(localStorage.getItem(savedTimeKey(url))) || 0; } catch { return 0; }
+};
+
+const Waveform = ({ progress, seed }: { progress: number; seed: string }) => {
+	// Stable pseudo-random heights make a lightweight visual waveform without decoding every audio format.
+	let value = 0;
+	for (const char of seed) value = (value * 31 + char.charCodeAt(0)) >>> 0;
+	const bars = Array.from({ length: WAVEFORM_BARS }, () => {
+		value = (value * 1664525 + 1013904223) >>> 0;
+		return 0.2 + ((value >>> 8) % 81) / 100;
+	});
+	const activeBars = Math.round(progress * WAVEFORM_BARS);
+	return (
+		<div className='flex h-8 min-w-0 flex-1 items-center gap-[2px]' aria-hidden='true'>
+			{bars.map((height, index) => (
+				<span key={index} className={`w-[2px] flex-1 rounded-full ${index < activeBars ? 'bg-[#641368]' : 'bg-gray-300'}`} style={{ height: `${height * 100}%` }} />
+			))}
+		</div>
+	);
+};
 
 const formatTime = (seconds: number) => {
 	if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -53,13 +77,24 @@ const AudioPlayer = ({ url }: { url: string }) => {
 		};
 		const onTime = () => {
 			readDuration();
-			if (!fixingRef.current) setCurrent(audio.currentTime);
+			if (!fixingRef.current) {
+				setCurrent(audio.currentTime);
+				try { localStorage.setItem(savedTimeKey(url), String(audio.currentTime)); } catch { /* storage may be unavailable */ }
+			}
 		};
 		const onPlay = () => setPlaying(true);
 		const onPause = () => setPlaying(false);
 		const onEnded = () => {
 			setPlaying(false);
 			setCurrent(0);
+			try { localStorage.removeItem(savedTimeKey(url)); } catch { /* storage may be unavailable */ }
+		};
+		const onRestore = () => {
+			const saved = readSavedTime(url);
+			if (saved > 0 && Number.isFinite(audio.duration) && saved < audio.duration) {
+				audio.currentTime = saved;
+				setCurrent(saved);
+			}
 		};
 		audio.addEventListener('loadedmetadata', onMeta);
 		audio.addEventListener('durationchange', readDuration);
@@ -67,6 +102,7 @@ const AudioPlayer = ({ url }: { url: string }) => {
 		audio.addEventListener('play', onPlay);
 		audio.addEventListener('pause', onPause);
 		audio.addEventListener('ended', onEnded);
+		audio.addEventListener('loadedmetadata', onRestore);
 		return () => {
 			audio.removeEventListener('loadedmetadata', onMeta);
 			audio.removeEventListener('durationchange', readDuration);
@@ -74,6 +110,7 @@ const AudioPlayer = ({ url }: { url: string }) => {
 			audio.removeEventListener('play', onPlay);
 			audio.removeEventListener('pause', onPause);
 			audio.removeEventListener('ended', onEnded);
+			audio.removeEventListener('loadedmetadata', onRestore);
 		};
 	}, [url]);
 
@@ -89,6 +126,7 @@ const AudioPlayer = ({ url }: { url: string }) => {
 		if (!audio || !duration) return;
 		audio.currentTime = value;
 		setCurrent(value);
+		try { localStorage.setItem(savedTimeKey(url), String(value)); } catch { /* storage may be unavailable */ }
 	};
 
 	const changeSpeed = (value: number) => {
@@ -112,16 +150,10 @@ const AudioPlayer = ({ url }: { url: string }) => {
 			>
 				{playing ? <Pause size={14} /> : <Play size={14} className='ml-0.5' />}
 			</button>
-			<input
-				type='range'
-				min={0}
-				max={duration || 0}
-				step={0.1}
-				value={Math.min(current, duration || 0)}
-				onChange={(e) => seek(Number(e.target.value))}
-				aria-label='Seek'
-				className='h-1 min-w-0 flex-1 cursor-pointer accent-[#641368]'
-			/>
+			<div className='relative min-w-0 flex-1'>
+				<Waveform progress={duration ? current / duration : 0} seed={url} />
+				<input type='range' min={0} max={duration || 0} step={0.1} value={Math.min(current, duration || 0)} onChange={(e) => seek(Number(e.target.value))} aria-label='Seek' className='absolute inset-0 h-full w-full cursor-pointer opacity-0' />
+			</div>
 			<span className='flex-shrink-0 text-[11px] tabular-nums text-gray-600'>
 				{formatTime(playing || current > 0 ? current : duration)}
 			</span>
