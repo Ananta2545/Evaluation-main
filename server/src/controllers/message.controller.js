@@ -1,13 +1,16 @@
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { requireChatFor } = require('../utils/chatAccess');
+const { isId, requireChatFor, otherParticipant } = require('../utils/chatAccess');
+const { emitToUser } = require('../socket/realtime');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const MAX_LENGTH = 4000;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
 // Returns one page of messages, oldest first. `before` is the id of the oldest message you already have: pass it to get
@@ -57,4 +60,31 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PATCH /api/messages/:messageId { content }: the sender changes the text, within 15 minutes of sending
+const editMessage = asyncHandler(async (req, res) => {
+	const { messageId } = req.params;
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const message = await Message.findById(messageId);
+	if (!message) throw new HttpError(404, 'Message not found');
+	const chat = await requireChatFor(String(message.chat), req.user._id);
+	if (String(message.sender) !== String(req.user._id)) throw new HttpError(403, 'You can only edit your own messages');
+	if (Date.now() - message.createdAt.getTime() > EDIT_WINDOW_MS) throw new HttpError(403, 'Messages can only be edited for 15 minutes');
+
+	const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
+	if (!content) throw new HttpError(400, 'Message cannot be empty');
+	if (content.length > MAX_LENGTH) throw new HttpError(400, `Message cannot be longer than ${MAX_LENGTH} characters`);
+	if (!message.content) throw new HttpError(400, 'Only text messages can be edited');
+
+	if (content !== message.content) {
+		message.content = content;
+		message.editedAt = new Date();
+		await message.save();
+	}
+	const dto = toMessageDto(message);
+	// both people's rooms: the other person, and my other open tabs
+	emitToUser(req.user._id, 'messageEdited', dto);
+	emitToUser(otherParticipant(chat, req.user._id), 'messageEdited', dto);
+	res.json({ success: true, message: dto });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, editMessage };

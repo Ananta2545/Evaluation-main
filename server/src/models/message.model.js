@@ -18,6 +18,8 @@ const messageSchema = new Schema(
 		sender: { type: Schema.Types.ObjectId, ref: 'User', required: true },
 		content: { type: String, trim: true, maxlength: 4000, default: '' },
 		attachments: { type: [attachmentSchema], default: [] },
+		// set when the sender changes the text, so the bubble can show "edited"
+		editedAt: { type: Date },
 		// Extension point: new kinds of message (reply, system notice, ...) get a new type
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
