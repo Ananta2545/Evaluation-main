@@ -1,4 +1,4 @@
-// Creates demo people and a short conversation so you can open two browsers and chat right away.
+// Creates demo people and conversations, including a 500-message chat for testing older-message pagination.
 //   npm run seed         (password for every demo account: password123)
 const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
@@ -23,23 +23,55 @@ const PEOPLE = [
 	}
 	const [asha, ben, chitra] = users;
 
-	const talk = async (a, b, lines) => {
+	const talk = async (a, b, lines, targetCount = lines.length) => {
 		const pairKey = Chat.makePairKey(a._id, b._id);
 		const chat = await Chat.findOneAndUpdate({ pairKey }, { $setOnInsert: { participants: [a._id, b._id], pairKey } }, { upsert: true, new: true });
-		if (await Message.exists({ chat: chat._id })) return;
-		let t = Date.now() - lines.length * 60_000;
-		for (const [who, content, status] of lines) {
-			await Message.create({ chat: chat._id, sender: who._id, content, status, createdAt: new Date((t += 60_000)), updatedAt: new Date(t) });
+		let count = await Message.countDocuments({ chat: chat._id });
+		if (!count) {
+			let t = Date.now() - lines.length * 60_000;
+			await Message.insertMany(
+				lines.map(([who, content, status]) => {
+					const createdAt = new Date((t += 60_000));
+					return { chat: chat._id, sender: who._id, content, status, createdAt, updatedAt: createdAt };
+				})
+			);
+			count = lines.length;
 		}
-		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: new Date(t) } });
+
+		if (count < targetCount) {
+			const oldest = await Message.findOne({ chat: chat._id }).sort({ createdAt: 1, _id: 1 }).select({ createdAt: 1 }).lean();
+			const missing = targetCount - count;
+			const firstCreatedAt = new Date(new Date(oldest.createdAt).getTime() - missing * 60_000);
+			await Message.insertMany(
+				Array.from({ length: missing }, (_, index) => {
+					const createdAt = new Date(firstCreatedAt.getTime() + index * 60_000);
+					return {
+						chat: chat._id,
+						sender: index % 2 === 0 ? a._id : b._id,
+						content: `Earlier demo message ${index + 1}`,
+						status: 'read',
+						createdAt,
+						updatedAt: createdAt,
+					};
+				})
+			);
+		}
+
+		const newest = await Message.findOne({ chat: chat._id }).sort({ createdAt: -1, _id: -1 }).select({ createdAt: 1 }).lean();
+		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: newest.createdAt } });
 	};
 
-	await talk(asha, ben, [
-		[asha, 'Hey Ben! Are we still on for tomorrow?', 'read'],
-		[ben, 'Yes! 10 am works for me.', 'read'],
-		[asha, 'Great, see the plan here: https://example.com/plan', 'read'],
-		[ben, 'Perfect, thanks 🙌', 'delivered'],
-	]);
+	await talk(
+		asha,
+		ben,
+		[
+			[asha, 'Hey Ben! Are we still on for tomorrow?', 'read'],
+			[ben, 'Yes! 10 am works for me.', 'read'],
+			[asha, 'Great, see the plan here: https://example.com/plan', 'read'],
+			[ben, 'Perfect, thanks 🙌', 'delivered'],
+		],
+		500
+	);
 	await talk(asha, chitra, [
 		[chitra, 'Did you get my notes?', 'sent'],
 		[chitra, 'Let me know when you have a minute.', 'sent'],

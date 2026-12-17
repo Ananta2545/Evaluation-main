@@ -8,12 +8,12 @@
     "client"
   ],
   "scripts": {
-    "dev": "concurrently -n server,client -c blue,green \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev": "concurrently -n server,client -c blue,green \"npm run dev -w server\" \"node scripts/wait-for-api.js && npm run dev -w client\"",
     "seed": "npm run seed -w server",
     "test": "npm test -w server",
     "build": "npm run build -w client",
     "typecheck": "npm run typecheck -w client",
-    "dev:memory": "concurrently -n server,client -c blue,green \"npm run dev:memory -w server\" \"npm run dev -w client\""
+    "dev:memory": "concurrently -n server,client -c blue,green \"npm run dev:memory -w server\" \"node scripts/wait-for-api.js && npm run dev -w client\""
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
