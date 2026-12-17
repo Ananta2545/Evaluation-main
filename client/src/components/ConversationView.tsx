@@ -1,7 +1,7 @@
 import { Check, CheckCheck, ChevronDown, Clock, Forward, LoaderCircle, Star, StarOff } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useMatch, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
@@ -33,6 +33,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const firstShown = useRef<string>();
 	// where the top message sat in the view at the last scroll, so it can be put back there when older messages are added above
 	const firstOffset = useRef(0);
+	// opened from the starred list: the back arrow returns there
+	const backTo = useMatch('/starred/*') ? '/starred' : '/chats';
 	const [forwarding, setForwarding] = useState<Message | null>(null);
 	const [highlight, setHighlight] = useState<string | null>(null);
 	const [searchParams, setSearchParams] = useSearchParams();
@@ -268,7 +270,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			{/* Header */}
 			<div className='sticky top-0 z-20 flex flex-shrink-0 items-center justify-between border-b bg-white px-4 py-3 shadow-sm'>
 				<div className='flex min-w-0 flex-1 items-center gap-3'>
-					<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
+					<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back' onClick={() => navigate(backTo)}>
 						<MdArrowBack size={24} />
 					</Button>
 					<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>

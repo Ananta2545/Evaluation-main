@@ -26,6 +26,7 @@ export const App = () => (
 		<Route path='/chats' element={<RequireAuth><ChatsPage /></RequireAuth>} />
 		<Route path='/chats/:chatId' element={<RequireAuth><ChatsPage /></RequireAuth>} />
 		<Route path='/starred' element={<RequireAuth><ChatsPage /></RequireAuth>} />
+		<Route path='/starred/:chatId' element={<RequireAuth><ChatsPage /></RequireAuth>} />
 		<Route path='*' element={<Navigate to='/chats' replace />} />
 	</Routes>
 );

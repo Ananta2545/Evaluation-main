@@ -1,33 +1,38 @@
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { ArrowLeft, Loader2, StarOff } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { ArrowLeft, ChevronRight, Forward, Loader2, Star, StarOff } from 'lucide-react';
+import { useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '~/context/AuthContext';
 import { useSocketEvent } from '~/context/SocketContext';
 import { api, errorMessage, fileUrl } from '~/lib/api';
 import type { MessageStarredEvent, StarredItem } from '~/types';
-import { formatListTime } from '~/utils/format';
+import { formatClock, formatListTime } from '~/utils/format';
 import { previewOf } from '~/utils/messages';
 
 const STARRED_KEY = ['starred'];
 
-type StarredPage = { items: StarredItem[]; hasMore: boolean };
-type Cursor = { before: string; beforeId: string } | null;
+type Cursor = { before: string; beforeId: string };
+// `next` is taken when the page arrives, so unstarring every row of a page does not lose the way to the older ones
+type StarredPage = { items: StarredItem[]; hasMore: boolean; next?: Cursor };
 
-/** My starred messages, newest star first. Tapping one opens its chat at that message. */
+/** My starred messages, newest star first. Tapping one opens its chat next to this list, at that message. */
 export const StarredList = () => {
 	const navigate = useNavigate();
+	const { chatId } = useParams();
 	const { user } = useAuth();
 	const queryClient = useQueryClient();
+	const [selected, setSelected] = useState<string | null>(null);
 
 	const query = useInfiniteQuery({
 		queryKey: STARRED_KEY,
-		queryFn: async ({ pageParam }) => (await api.get('/messages/starred', { params: pageParam ?? {} })).data as StarredPage,
-		initialPageParam: null as Cursor,
-		getNextPageParam: (last): Cursor | undefined => {
-			const item = last.items[last.items.length - 1];
-			return last.hasMore && item ? { before: item.starredAt, beforeId: item.starId } : undefined;
+		queryFn: async ({ pageParam }) => {
+			const data = (await api.get('/messages/starred', { params: pageParam ?? {} })).data as StarredPage;
+			const last = data.items[data.items.length - 1];
+			return { ...data, next: data.hasMore && last ? { before: last.starredAt, beforeId: last.starId } : undefined };
 		},
+		initialPageParam: null as Cursor | null,
+		getNextPageParam: (last) => last.next,
 		// stars change in the chats while this list is closed, so it is fetched again every time it opens
 		staleTime: 0,
 	});
@@ -47,8 +52,13 @@ export const StarredList = () => {
 		});
 	};
 
+	const open = (item: StarredItem) => {
+		setSelected(item.message._id);
+		navigate(`/starred/${item.chat._id}?m=${item.message._id}`);
+	};
+
 	return (
-		<aside className='flex min-h-0 w-full shrink-0 flex-col border-r border-gray-200 bg-white md:w-[340px] lg:w-[380px]'>
+		<aside className={`${chatId ? 'hidden md:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col border-r border-gray-200 bg-white md:w-[340px] lg:w-[380px]`}>
 			<div className='flex items-center gap-2 px-2 pb-2 pt-4'>
 				<button type='button' aria-label='Back to chats' title='Back to chats' onClick={() => navigate('/chats')} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<ArrowLeft size={22} />
@@ -58,29 +68,44 @@ export const StarredList = () => {
 
 			<ul className='min-h-0 flex-1 overflow-y-auto overflow-x-hidden [scrollbar-width:thin]'>
 				{items.map((item) => {
+					const { message } = item;
 					const partnerName = item.chat.partner?.name || 'Deleted user';
-					const mine = item.message.sender === user?._id;
+					const mine = message.sender === user?._id;
+					const image = message.attachments?.find((a) => a.kind === 'image');
 					return (
-						<li key={item.starId} className='flex items-center pr-2 hover:bg-gray-50'>
-							<button type='button' onClick={() => navigate(`/chats/${item.chat._id}?m=${item.message._id}`)} className='flex min-w-0 flex-1 items-center gap-3 px-3 text-left'>
-								<img
-									src={item.chat.partner?.avatarUrl ? fileUrl(item.chat.partner.avatarUrl) : '/assets/person.jpg'}
-									alt={partnerName}
-									className='h-12 w-12 shrink-0 rounded-full object-cover'
-									onError={(e) => {
-										e.currentTarget.src = '/assets/person.jpg';
-									}}
-								/>
-								<span className='flex min-w-0 flex-1 flex-col justify-center border-b border-gray-100 py-3'>
-									<span className='flex items-center justify-between gap-2'>
-										<span className='truncate text-[16px] font-medium capitalize text-gray-900'>{mine ? `You · ${partnerName}` : partnerName}</span>
-										<span className='shrink-0 text-xs text-gray-500'>{formatListTime(item.starredAt)}</span>
+						<li key={item.starId} className='relative border-b border-gray-100'>
+							<button type='button' onClick={() => open(item)} className={`w-full px-4 py-3 text-left hover:bg-gray-50 ${selected === message._id ? 'bg-purple-50 hover:bg-purple-50' : ''}`}>
+								<span className='flex items-center gap-2 pr-8 text-sm'>
+									<img
+										src={item.chat.partner?.avatarUrl ? fileUrl(item.chat.partner.avatarUrl) : '/assets/person.jpg'}
+										alt={partnerName}
+										className='h-6 w-6 shrink-0 rounded-full object-cover'
+										onError={(e) => {
+											e.currentTarget.src = '/assets/person.jpg';
+										}}
+									/>
+									<span className='flex min-w-0 items-center gap-1 font-medium capitalize text-gray-900'>
+										<span className='truncate'>{mine ? 'You' : partnerName}</span>
+										<ChevronRight size={14} className='shrink-0 text-gray-400' />
+										<span className='truncate'>{mine ? partnerName : 'You'}</span>
 									</span>
-									<span className='mt-0.5 truncate text-sm text-gray-500'>{previewOf(item.message.content, !!item.message.attachments?.length)}</span>
+									<span className='ml-auto shrink-0 text-xs text-gray-500'>{formatListTime(message.createdAt)}</span>
+								</span>
+								<span className={`ml-8 mt-2 block w-fit max-w-[85%] rounded-xl border px-3 py-2 text-sm shadow-sm ${mine ? 'border-[#FFE1FE] bg-[#FFE1FE]' : 'border-gray-200 bg-white'}`}>
+									{message.forwarded && (
+										<span className='mb-1 flex items-center gap-1 text-xs italic text-gray-500'>
+											<Forward size={12} /> Forwarded
+										</span>
+									)}
+									{image && <img src={fileUrl(image.url)} alt={image.name || 'photo'} className='mb-1 max-h-40 rounded-lg object-cover' />}
+									<span className='line-clamp-6 whitespace-pre-wrap break-words text-gray-900'>{message.content || (image ? '' : previewOf('', !!message.attachments?.length))}</span>
+									<span className='mt-1 flex items-center justify-end gap-1 text-[11px] text-gray-500'>
+										<Star size={11} className='fill-current' /> {formatClock(message.createdAt)}
+									</span>
 								</span>
 							</button>
-							<button type='button' aria-label='Unstar' title='Unstar' onClick={() => unstar(item.message._id)} className='shrink-0 rounded-full p-2 text-gray-500 hover:bg-purple-50 hover:text-[#641368]'>
-								<StarOff size={18} />
+							<button type='button' aria-label='Unstar' title='Unstar' onClick={() => unstar(message._id)} className='absolute right-2 top-2 rounded-full p-1.5 text-gray-500 hover:bg-purple-50 hover:text-[#641368]'>
+								<StarOff size={16} />
 							</button>
 						</li>
 					);
@@ -92,16 +117,14 @@ export const StarredList = () => {
 					</li>
 				) : query.isError ? (
 					<li className='px-6 py-16 text-center text-sm text-red-600'>{errorMessage(query.error, 'Could not load starred messages')}</li>
-				) : items.length === 0 ? (
-					<li className='px-6 py-16 text-center text-sm text-gray-500'>No starred messages yet</li>
+				) : query.hasNextPage ? (
+					<li className='flex justify-center py-4'>
+						<button type='button' onClick={() => query.fetchNextPage()} className='rounded-full bg-purple-100 px-4 py-1.5 text-sm font-medium text-[#641368] hover:bg-purple-200'>
+							Load more
+						</button>
+					</li>
 				) : (
-					query.hasNextPage && (
-						<li className='flex justify-center py-4'>
-							<button type='button' onClick={() => query.fetchNextPage()} className='rounded-full bg-purple-100 px-4 py-1.5 text-sm font-medium text-[#641368] hover:bg-purple-200'>
-								Load more
-							</button>
-						</li>
-					)
+					items.length === 0 && <li className='px-6 py-16 text-center text-sm text-gray-500'>No starred messages yet</li>
 				)}
 			</ul>
 		</aside>

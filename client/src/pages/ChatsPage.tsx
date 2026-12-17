@@ -17,7 +17,7 @@ const TYPING_TIMEOUT_MS = 6000;
 /** The whole app after login: the chat list on the left, the open chat on the right (one at a time on a phone) */
 export const ChatsPage = () => {
 	const { chatId } = useParams();
-	const starred = !!useMatch('/starred');
+	const starred = !!useMatch('/starred/*');
 	const { chats, loading } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
