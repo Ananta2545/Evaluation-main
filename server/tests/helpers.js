@@ -48,6 +48,8 @@ const startTestServer = async ({ limits } = {}) => {
 
 	const stop = async () => {
 		sockets.forEach((s) => s.close());
+		// Let the server finish its disconnect work (it saves lastSeenAt) before the database goes away
+		await new Promise((r) => setTimeout(r, 200));
 		io.close();
 		await new Promise((r) => server.close(r));
 		await mongoose.disconnect();
