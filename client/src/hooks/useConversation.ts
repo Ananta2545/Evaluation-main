@@ -30,6 +30,9 @@ export const useConversation = (chatId: string) => {
 	messagesRef.current = messages;
 	const me = user?._id ?? '';
 
+	const [loadingOlder, setLoadingOlder] = useState(false);
+	const [hasMore, setHasMore] = useState(true);
+
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
 		setMessages((prev) => prev.map((m) => (m._id === id && (!onlyIf || onlyIf.includes(m.status)) ? { ...m, status } : m)));
 	}, []);
@@ -46,6 +49,7 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
+		setHasMore(data.hasMore);
 		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
@@ -64,11 +68,33 @@ export const useConversation = (chatId: string) => {
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [chatId, !!socket]);
+	//new function 
+	const loadOlder = useCallback(async () => {
+		if (loadingOlder || !hasMore || messages.length === 0) return;
+
+		const oldestMessage = messages[0];
+
+		setLoadingOlder(true);
+		try {
+			const { data } = await api.get(
+				`/messages/${chatId}?limit=50&before=${oldestMessage._id}`
+			);
+
+			setMessages((prev) =>
+				mergeMessages(prev, data.messages as Message[])
+			);
+			setHasMore(data.hasMore);
+		} catch (err) {
+			setError(errorMessage(err, 'Could not load older messages'));
+		} finally {
+			setLoadingOlder(false);
+		}
+	}, [chatId, messages, loadingOlder, hasMore]);
 
 	// After a lost connection comes back, fetch what was missed meanwhile
 	useEffect(() => {
 		if (!socket) return;
-		const onReconnect = () => load().catch(() => {});
+		const onReconnect = () => load().catch(() => { });
 		socket.io.on('reconnect', onReconnect);
 		return () => {
 			socket.io.off('reconnect', onReconnect);
@@ -191,5 +217,18 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return {
+		messages,
+		uploads,
+		loading,
+		loadingOlder,
+		hasMore,
+		error,
+		partnerTyping,
+		send,
+		sendFiles,
+		retry,
+		notifyTyping,
+		loadOlder,
+	};
 };

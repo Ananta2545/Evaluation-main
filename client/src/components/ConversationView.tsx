@@ -26,8 +26,22 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const {
+		messages,
+		uploads,
+		loading,
+		loadingOlder,
+		hasMore,
+		error,
+		partnerTyping,
+		send,
+		sendFiles,
+		retry,
+		notifyTyping,
+		loadOlder,
+	} = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
+	const previousScrollHeight = useRef<number | null>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
@@ -41,8 +55,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
+
+		if (previousScrollHeight.current !== null) {
+			const heightDifference = el.scrollHeight - previousScrollHeight.current;
+			el.scrollTop += heightDifference;
+			previousScrollHeight.current = null;
+			return;
+		}
+
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
+
+		if (stickToBottom.current || last?.sender === user?._id) {
+			el.scrollTop = el.scrollHeight;
+		}
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
 
 	// ---- Voice notes ----
@@ -246,6 +271,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+
+					if (el.scrollTop <= 20 && hasMore && !loadingOlder) {
+						previousScrollHeight.current = el.scrollHeight;
+						loadOlder();
+					}
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -276,6 +306,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 								<p className='rounded-lg bg-white px-4 py-2 text-sm text-gray-500 shadow-sm'>No messages yet. Say hello 👋</p>
 							</div>
 						)}
+						{loadingOlder && (
+							<div className="flex justify-center py-2">
+								<LoaderCircle className="h-5 w-5 animate-spin text-[#641368]" />
+							</div>
+						)}
 						{messages.map((msg, msgIndex, list) => {
 							const isUserMessage = msg.sender === user?._id;
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
@@ -284,9 +319,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
