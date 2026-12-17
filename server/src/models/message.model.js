@@ -22,11 +22,17 @@ const messageSchema = new Schema(
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
+		// Users who hid this message with "Delete for me"
+		deletedFor: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
+		// Set when the sender deletes this message for everyone
+		deletedAt: { type: Date, default: null },
+		deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 	},
 	{ timestamps: true }
 );
 
 messageSchema.index({ chat: 1, createdAt: -1 });
+messageSchema.index({ chat: 1, deletedFor: 1, createdAt: -1 });
 messageSchema.index({ chat: 1, sender: 1, status: 1 });
 
 module.exports = model('Message', messageSchema);
