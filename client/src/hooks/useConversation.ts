@@ -34,6 +34,18 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => prev.map((m) => (m._id === id && (!onlyIf || onlyIf.includes(m.status)) ? { ...m, status } : m)));
 	}, []);
 
+	/** Applies an edited message to the copy already loaded, ignoring unknown or older edits */
+	const applyEdited = useCallback((msg: Message) => {
+		setMessages((prev) => {
+			const existing = prev.find((m) => m._id === msg._id);
+			if (!existing) return prev;
+			const existingAt = existing.editedAt ? new Date(existing.editedAt).getTime() : 0;
+			const incomingAt = msg.editedAt ? new Date(msg.editedAt).getTime() : 0;
+			if (incomingAt < existingAt) return prev;
+			return mergeMessages(prev, [msg]);
+		});
+	}, []);
+
 	/** Tells the server that I have seen the partner's messages that are not yet "read" */
 	const reportRead = useCallback(
 		(list: Message[]) => {
@@ -92,6 +104,11 @@ export const useConversation = (chatId: string) => {
 		if (msg.chat !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, [msg]));
 		setPartnerTyping(false);
+	});
+
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat !== chatId) return;
+		applyEdited(msg);
 	});
 
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
@@ -174,6 +191,16 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	const editMessage = useCallback(
+		async (id: string, text: string) => {
+			const content = text.trim();
+			if (!content) return;
+			const { data } = await api.patch(`/messages/${chatId}/${id}`, { content });
+			applyEdited(data.message as Message);
+		},
+		[chatId, applyEdited]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +218,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, editMessage, notifyTyping };
 };

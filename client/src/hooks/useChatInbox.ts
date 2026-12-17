@@ -79,6 +79,16 @@ export const useChatInbox = (openChatId?: string) => {
 		)
 	);
 
+	// an edited message updates the preview only when it is the chat's latest message
+	useSocketEvent<Message>('messageEdited', (msg) =>
+		update((chats) =>
+			chats.map((c) => {
+				if (c._id !== msg.chat || !c.lastMessage || c.lastMessage._id !== msg._id) return c;
+				return { ...c, lastMessage: { ...c.lastMessage, content: msg.content } };
+			})
+		)
+	);
+
 	// the chat on screen has no unread messages
 	useEffect(() => {
 		if (openChatId) clearUnread(openChatId);

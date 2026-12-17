@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), editedAt |
 
 ## Sending a message
 
@@ -46,6 +46,14 @@ sender app                              server                                  
 - **Status only moves forward** (`sent < delivered < read`). On the server `advanceStatus` filters on this; on the client `mergeMessages` does.
 - If the receiver was offline, their messages become `delivered` when they connect.
 
+## Editing a message
+
+The sender can edit a text message without attachments within 15 minutes of sending it. The client sends
+`PATCH /messages/:chatId/:messageId { content }`; the server checks chat membership, ownership (`sender`), type, content and
+the 15-minute window, updates `content` and `editedAt`, and leaves `createdAt`, `status` and `lastActivityAt` alone. It then
+emits `messageEdited` with the full message DTO to both people's user rooms, so the bubble updates in every open app, and
+`useChatInbox` updates the preview only when the edited message is the chat's latest. Editing does not change unread counts.
+
 ## Socket events
 
 Client → server
@@ -64,6 +72,7 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
+| `messageEdited` | message DTO | both participants' apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
@@ -79,6 +88,7 @@ Server → client
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
+| `PATCH /messages/:chatId/:messageId` | sender edits a text message within 15 minutes (`{ content }`) |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
