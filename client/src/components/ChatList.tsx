@@ -15,6 +15,7 @@ interface ChatListProps {
 	/** chats whose partner is typing right now */
 	typing?: Record<string, boolean>;
 	onNewChat: () => void;
+	onOpenProfile: () => void;
 }
 
 const TypingText = () => <span className='font-medium text-green-600'>typing…</span>;
@@ -69,10 +70,10 @@ const Row = ({
 
 let savedListScrollTop = 0;
 
-const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => {
+const ChatList = ({ chats, loading, typing = {}, onNewChat, onOpenProfile }: ChatListProps) => {
 	const navigate = useNavigate();
 	const { chatId } = useParams();
-	const { logout } = useAuth();
+	const { user, logout } = useAuth();
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<Filter>('all');
 	const listRef = useRef<HTMLDivElement>(null);
@@ -94,6 +95,22 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 	return (
 		<aside className={`${chatId ? 'hidden md:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col border-r border-gray-200 bg-white md:w-[340px] lg:w-[380px]`}>
 			<div className='flex items-center gap-2 px-4 pb-2 pt-4'>
+				<button
+					type='button'
+					aria-label='Edit profile'
+					title='Edit profile'
+					onClick={onOpenProfile}
+					className='shrink-0 rounded-full ring-offset-2 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#641368]'
+				>
+					<img
+						src={user?.avatarUrl ? fileUrl(user.avatarUrl) : '/assets/person.jpg'}
+						alt={user?.name || 'Your profile'}
+						className='h-9 w-9 rounded-full border border-purple-100 object-cover'
+						onError={(e) => {
+							e.currentTarget.src = '/assets/person.jpg';
+						}}
+					/>
+				</button>
 				<h1 className='flex-1 text-[22px] font-bold text-[#641368]'>Chats</h1>
 				<button type='button' aria-label='New chat' title='New chat' onClick={onNewChat} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<MessageSquarePlus size={22} />
@@ -133,40 +150,40 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 			>
 				{loading
 					? Array.from({ length: 6 }).map((_, i) => (
-							<div key={i} className='flex items-center gap-3 px-3 py-3'>
-								<div className='h-12 w-12 animate-pulse rounded-full bg-gray-200' />
-								<div className='flex-1 space-y-2'>
-									<div className='h-3 w-1/2 animate-pulse rounded bg-gray-200' />
-									<div className='h-3 w-3/4 animate-pulse rounded bg-gray-100' />
-								</div>
+						<div key={i} className='flex items-center gap-3 px-3 py-3'>
+							<div className='h-12 w-12 animate-pulse rounded-full bg-gray-200' />
+							<div className='flex-1 space-y-2'>
+								<div className='h-3 w-1/2 animate-pulse rounded bg-gray-200' />
+								<div className='h-3 w-3/4 animate-pulse rounded bg-gray-100' />
 							</div>
-					  ))
+						</div>
+					))
 					: shown.map((chat) => {
-							const last = chat.lastMessage;
-							const unread = chat.unreadCount || 0;
-							const mine = !!last && last.senderId !== chat.partner?._id;
-							return (
-								<Row
-									key={chat._id}
-									active={chatId === chat._id}
-									avatar={<Avatar src={chat.partner?.avatarUrl} alt={chat.partner?.name || 'User'} />}
-									title={chat.partner?.name || 'Deleted user'}
-									time={<span className={unread ? 'font-semibold text-[#641368]' : ''}>{formatListTime(last?.createdAt || chat.lastActivityAt)}</span>}
-									subtitle={
-										typing[chat._id] ? (
-											<TypingText />
-										) : (
-											<>
-												{mine && last && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
-												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''}`}>{last ? previewOf(last.content, last.hasAttachments) : 'No messages yet'}</span>
-											</>
-										)
-									}
-									badge={<UnreadBadge count={unread} />}
-									onClick={() => navigate(`/chats/${chat._id}`)}
-								/>
-							);
-					  })}
+						const last = chat.lastMessage;
+						const unread = chat.unreadCount || 0;
+						const mine = !!last && last.senderId !== chat.partner?._id;
+						return (
+							<Row
+								key={chat._id}
+								active={chatId === chat._id}
+								avatar={<Avatar src={chat.partner?.avatarUrl} alt={chat.partner?.name || 'User'} />}
+								title={chat.partner?.name || 'Deleted user'}
+								time={<span className={unread ? 'font-semibold text-[#641368]' : ''}>{formatListTime(last?.createdAt || chat.lastActivityAt)}</span>}
+								subtitle={
+									typing[chat._id] ? (
+										<TypingText />
+									) : (
+										<>
+											{mine && last && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
+											<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''}`}>{last ? previewOf(last.content, last.hasAttachments) : 'No messages yet'}</span>
+										</>
+									)
+								}
+								badge={<UnreadBadge count={unread} />}
+								onClick={() => navigate(`/chats/${chat._id}`)}
+							/>
+						);
+					})}
 
 				{!loading && shown.length === 0 && (
 					<div className='px-6 py-16 text-center'>

@@ -33,6 +33,13 @@ export interface Partner extends User {
 	online?: boolean;
 }
 
+export interface ProfileUpdatedPayload {
+	_id: string;
+	name: string;
+	avatarUrl: string;
+	about: string;
+}
+
 export interface LastMessage {
 	_id?: string;
 	content: string;

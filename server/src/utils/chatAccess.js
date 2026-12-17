@@ -19,4 +19,14 @@ const requireChatFor = async (chatId, userId) => {
 
 const otherParticipant = (chat, userId) => chat.participants.find((p) => String(p) !== String(userId));
 
-module.exports = { isId, findChatFor, requireChatFor, otherParticipant };
+const partnerIdsOf = async (userId) => {
+	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
+	const ids = new Set();
+	for (const c of chats) {
+		const other = otherParticipant(c, userId);
+		if (other) ids.add(String(other));
+	}
+	return [...ids];
+};
+
+module.exports = { isId, findChatFor, requireChatFor, otherParticipant, partnerIdsOf };

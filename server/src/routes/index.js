@@ -1,7 +1,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { isLoggedIn } = require('../middleware/auth');
-const { attachmentUpload } = require('../middleware/upload');
+const { attachmentUpload, avatarUpload } = require('../middleware/upload');
 const auth = require('../controllers/auth.controller');
 const users = require('../controllers/user.controller');
 const chats = require('../controllers/chat.controller');
@@ -17,6 +17,7 @@ router.post('/auth/login', authLimiter, auth.login);
 router.get('/auth/me', isLoggedIn, auth.me);
 
 router.get('/users', isLoggedIn, users.searchUsers);
+router.patch('/users/me', isLoggedIn, avatarUpload, users.updateMe);
 
 router.get('/chats', isLoggedIn, chats.listChats);
 router.post('/chats', isLoggedIn, chats.accessChat);
