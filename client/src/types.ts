@@ -18,6 +18,8 @@ export interface Attachment {
 }
 
 export interface Message {
+	reactions?: Record<string, string>;
+	reactionVersion?: number;
 	_id: string;
 	chat: string;
 	/** the sender's user id */

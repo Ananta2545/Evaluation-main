@@ -95,3 +95,11 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+
+## Message reactions (B2)
+
+Clients emit `setReaction { chatId, messageId, emoji }`. Use 👍, ❤️, 😂, 😮, 😢 or 🙏 to set or replace a reaction and JSON null to remove it.
+The server checks membership and message ownership by chat, derives the actor from the authenticated socket and acknowledges with `{ ok, error? }`.
+Both participants' devices receive `reactionUpdated { chatId, messageId, reactions, reactionVersion }`.
+Message history includes the same user ID to emoji map and increasing per-message version. Ignore older versions when merging updates.
+Reactions leave unread counts, delivery ticks and chat order unchanged.

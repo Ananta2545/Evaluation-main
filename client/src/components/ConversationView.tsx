@@ -10,6 +10,7 @@ import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
+import MessageReactions from '~/components/MessageReactions';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
@@ -26,9 +27,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, reactToMessage } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const lastId = useRef<string | undefined>(undefined);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -42,7 +44,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const el = bottomRef.current;
 		if (!el) return;
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
+		if (stickToBottom.current || (last?._id !== lastId.current && last?.sender === user?._id)) el.scrollTop = el.scrollHeight;
+		lastId.current = last?._id;
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
 
 	// ---- Voice notes ----
@@ -283,8 +286,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const showTail = !continuesGroup;
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+									<MessageReactions
+										message={msg}
+										me={user?._id ?? ''}
+										onReact={reactToMessage}
+										className={`relative rounded-xl border px-4 py-3 shadow-sm ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>
@@ -324,7 +330,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
-									</div>
+									</MessageReactions>
 								</div>
 							);
 						})}

@@ -57,4 +57,30 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+const emojis = new Set(['👍', '❤️', '😂', '😮', '😢', '🙏']);
+
+const setReaction = async (chat, userId, messageId, emoji) => {
+	if (typeof messageId !== 'string' || !mongoose.isObjectIdOrHexString(messageId)) return false;
+	if (emoji !== null && !emojis.has(emoji)) return false;
+
+	// Only write the authenticated user's key so simultaneous reactions don't overwrite each other.
+	const key = `reactions.${userId}`;
+	const change = emoji === null ? { $unset: { [key]: 1 } } : { $set: { [key]: emoji } };
+	const message = await Message.findOneAndUpdate(
+		{ _id: messageId, chat: chat._id },
+		{ ...change, $inc: { reactionVersion: 1 } },
+		{ new: true, projection: { reactions: 1, reactionVersion: 1 } }
+	).lean();
+	if (!message) return false;
+
+	const event = {
+		chatId: String(chat._id),
+		messageId: String(message._id),
+		reactions: message.reactions || {},
+		reactionVersion: message.reactionVersion,
+	};
+	for (const id of chat.participants) emitToUser(String(id), 'reactionUpdated', event);
+	return true;
+};
+
+module.exports = { createMessage, advanceStatus, isOnline, setReaction };

@@ -10,6 +10,46 @@ before(async () => {
 });
 after(() => t.stop());
 
+test('reactions sync across users and tabs, persist, change and clear independently', async () => {
+	const [a, b, c] = await Promise.all(['Dana', 'Eli', 'Finn'].map(t.register));
+	const open = async (peer) => {
+		const res = await t.api('POST', '/chats', { token: a.token, body: { userId: peer.user._id } });
+		return res.body.chat._id;
+	};
+	const chatId = await open(b);
+	const otherChat = await open(c);
+	const [sender, tab, receiver, outsider] = await Promise.all([a, a, b, c].map((u) => t.socketFor(u.token)));
+	const send = (socket, name, data) => socket.timeout(3000).emitWithAck(name, data);
+	const received = t.waitFor(receiver, 'newMessageReceived');
+	await send(sender, 'newMessage', { chatId, message: 'React here' });
+	const messageId = (await received)._id;
+	const react = (socket, emoji, extra = {}) => send(socket, 'setReaction', { chatId, messageId, emoji, ...extra });
+	const history = async () => {
+		const res = await t.api('GET', `/messages/${chatId}`, { token: b.token });
+		return res.body.messages[0].reactions;
+	};
+
+	assert.equal((await react(outsider, '👍')).ok, false);
+	assert.equal((await react(sender, '👍', { chatId: otherChat })).ok, false);
+	assert.equal((await react(sender, '👍', { messageId: 'invalid' })).ok, false);
+	assert.equal((await react(sender, 'invalid')).ok, false);
+	assert.deepEqual(await history(), {});
+
+	const events = [sender, tab, receiver].map((s) => t.waitFor(s, 'reactionUpdated'));
+	assert.equal((await react(sender, '👍', { userId: b.user._id })).ok, true);
+	for (const event of await Promise.all(events)) {
+		assert.deepEqual(event, { chatId, messageId, reactions: { [a.user._id]: '👍' }, reactionVersion: 1 });
+	}
+	await Promise.all([react(tab, '❤️'), react(receiver, '❤️')]);
+	await react(sender, '❤️');
+	assert.deepEqual(await history(), { [a.user._id]: '❤️', [b.user._id]: '❤️' });
+	await react(receiver, null);
+	assert.deepEqual(await history(), { [a.user._id]: '❤️' });
+	await react(sender, null);
+	assert.deepEqual(await history(), {});
+	for (const socket of [sender, tab, receiver, outsider]) socket.disconnect();
+});
+
 test('registering twice with the same email is refused; wrong password is refused', async () => {
 	const dup = await t.api('POST', '/auth/register', { body: { name: 'Ann', email: 'ann@test.dev', password: 'password123' } });
 	assert.equal(dup.status, 409);
