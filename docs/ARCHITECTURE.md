@@ -34,6 +34,12 @@ shared with the delete-for-everyone window). `Message.editedAt` is set and the b
 reactions and the reply quote are unchanged. Both people get `messageEdited`, and the chat-list preview shows the new
 text when the edited message is the last one.
 
+**Search inside a chat (B5):** `GET /messages/:chatId/search?q=&before=&limit=` returns matching messages newest first with
+`total` and `hasMore`; `before` is the id of the last match already loaded, so the client can page further back. A
+compound text index `{ chat: 1, content: 'text' }` scopes the search to one chat; queries shorter than 3 characters (or
+with only punctuation) use a safely escaped regex instead. Globally deleted and "deleted for me" messages are skipped.
+The client highlights matches in loaded bubbles and can jump to (and load) messages that were not in the open page.
+
 ## Sending a message
 
 ```
@@ -92,6 +98,7 @@ Server → client
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
+| `GET /messages/:chatId/search?q&before&limit` | matching messages, newest first, with `total` / `hasMore`; `before` = last match id |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 | `PUT /messages/:messageId { content }` | edit text (sender, within 15 minutes) |

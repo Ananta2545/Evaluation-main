@@ -1,4 +1,4 @@
-import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle, Pencil, Reply, X } from "lucide-react";
+import { Check, CheckCheck, ChevronDown, ChevronUp, Clock, LoaderCircle, Pencil, Reply, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   MdArrowBack,
@@ -38,7 +38,7 @@ import RenderAttachment from "~/components/RenderAttachment";
 import { useAuth } from "~/context/AuthContext";
 import { useSocket } from "~/context/SocketContext";
 import { useConversation } from "~/hooks/useConversation";
-import { fileUrl } from "~/lib/api";
+import { api, fileUrl } from "~/lib/api";
 import type { ChatSummary, Message } from "~/types";
 import { fileFormat } from "~/utils/files";
 import { formatClock, formatLastSeen } from "~/utils/format";
@@ -81,6 +81,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     loadingOlder,
     loadOlder,
   } = useConversation(chat._id);
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
+  const loadingOlderRef = useRef(loadingOlder);
+  loadingOlderRef.current = loadingOlder;
   const bottomRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const prependAnchorRef = useRef<{
@@ -98,6 +102,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(
     null,
   );
+
+  // In-chat search (B5): server finds matches (including not-loaded ones), we step through and jump/highlight.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchHits, setSearchHits] = useState<string[]>([]); // message ids, newest first
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchTotal, setSearchTotal] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchReqRef = useRef(0);
   const replyToRef = useRef<Message | null>(null);
   useEffect(() => {
     replyToRef.current = replyTo;
@@ -116,6 +131,83 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     if (!editing) return;
     const saved = await editMessage(editing.id, editing.text);
     if (saved) setEditing(null);
+  };
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchHits([]);
+    setSearchIndex(0);
+    setSearchTotal(0);
+    setSearchHasMore(false);
+    searchReqRef.current += 1;
+  };
+
+  useEffect(() => {
+    closeSearch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat._id]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const needle = searchQuery.trim();
+    if (!needle) {
+      setSearchHits([]);
+      setSearchIndex(0);
+      setSearchTotal(0);
+      setSearchHasMore(false);
+      return;
+    }
+    const handle = window.setTimeout(async () => {
+      const req = ++searchReqRef.current;
+      setSearching(true);
+      try {
+        const { data } = await api.get(`/messages/${chat._id}/search`, {
+          params: { q: needle, limit: 50 },
+        });
+        if (req !== searchReqRef.current) return;
+        const hits = ((data.matches as Message[]) || []).map((m) => m._id);
+        setSearchHits(hits);
+        setSearchTotal(data.total || 0);
+        setSearchHasMore(!!data.hasMore);
+        setSearchIndex(0);
+        if (hits[0]) void scrollToMessage(hits[0]);
+      } catch {
+        if (req === searchReqRef.current) toast.error("Could not search messages");
+      } finally {
+        if (req === searchReqRef.current) setSearching(false);
+      }
+    }, 300);
+    return () => window.clearTimeout(handle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, searchOpen, chat._id]);
+
+  const goToSearchHit = async (direction: 1 | -1) => {
+    if (!searchHits.length && !searchHasMore) return;
+    let hits = searchHits;
+    let nextIndex = searchIndex + direction;
+    if (nextIndex >= hits.length && searchHasMore) {
+      const needle = searchQuery.trim();
+      const before = hits[hits.length - 1];
+      if (needle && before) {
+        try {
+          const { data } = await api.get(`/messages/${chat._id}/search`, {
+            params: { q: needle, limit: 50, before },
+          });
+          const more = ((data.matches as Message[]) || []).map((m) => m._id);
+          hits = [...hits, ...more];
+          setSearchHits(hits);
+          setSearchHasMore(!!data.hasMore);
+        } catch {
+          toast.error("Could not load more results");
+          return;
+        }
+      }
+    }
+    if (!hits.length) return;
+    const wrapped = ((nextIndex % hits.length) + hits.length) % hits.length;
+    setSearchIndex(wrapped);
+    await scrollToMessage(hits[wrapped]);
   };
   const partner = chat.partner;
   const me = user?._id || "";
@@ -162,21 +254,30 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     setNewMessageCount(0);
   };
 
-  // Reply preview tap: jump to the original message, or load older pages until it is on screen.
+  const waitForRender = () =>
+    new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+  // Jump to a message, loading older pages until it is on screen. Used by reply preview and search (B5).
   const scrollToMessage = async (id: string) => {
     const el = bottomRef.current;
-    if (!el) return;
+    if (!el) return false;
     let found = el.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
-    while (!found && hasMore && !loadingOlder && !loading) {
+    while (!found && hasMoreRef.current && !loadingOlderRef.current && !loading) {
       const added = await loadOlder();
       if (!added) break;
-      found = el.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+      await waitForRender();
+      found = bottomRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`) || null;
     }
-    if (!found) return;
+    if (!found) {
+      await waitForRender();
+      found = bottomRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`) || null;
+    }
+    if (!found) return false;
     found.scrollIntoView({ behavior: "smooth", block: "center" });
     found.classList.add("reply-highlight");
     const target = found;
     window.setTimeout(() => target.classList.remove("reply-highlight"), 1200);
+    return true;
   };
 
   const insertEmoji = (emoji: string) => {
@@ -498,42 +599,100 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   return (
     <div className="flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full">
       {/* Header */}
-      <div className="sticky top-0 z-20 flex flex-shrink-0 items-center justify-between border-b bg-white px-4 py-3 shadow-sm">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+      <div className="sticky top-0 z-20 flex-shrink-0 border-b bg-white shadow-sm">
+        <div className="flex items-center justify-between gap-2 px-4 py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="-ml-2 text-gray-600 md:hidden"
+              aria-label="Back to chats"
+              onClick={() => navigate("/chats")}
+            >
+              <MdArrowBack size={24} />
+            </Button>
+            <div className="flex min-w-0 flex-1 items-center gap-3 text-left">
+              <img
+                className="h-10 w-10 flex-shrink-0 rounded-full object-cover"
+                src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
+                onError={(e) => {
+                  e.currentTarget.src = personPic;
+                }}
+                alt="profile"
+              />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-semibold text-gray-900">
+                  {partner?.name || "Deleted user"}
+                </span>
+                <span className="h-4 text-xs text-gray-500">
+                  {partnerTyping ? (
+                    <span className="font-medium text-green-600">typing...</span>
+                  ) : online ? (
+                    "Online"
+                  ) : (
+                    formatLastSeen(partner?.lastSeenAt)
+                  )}
+                </span>
+              </div>
+            </div>
+          </div>
           <Button
             variant="ghost"
             size="icon"
-            className="-ml-2 text-gray-600 md:hidden"
-            aria-label="Back to chats"
-            onClick={() => navigate("/chats")}
+            aria-label="Search messages"
+            title="Search in chat"
+            className={searchOpen ? "bg-purple-100 text-[#641368]" : "text-gray-600"}
+            onClick={() => {
+              setSearchOpen((v) => {
+                const next = !v;
+                if (!next) closeSearch();
+                else requestAnimationFrame(() => searchInputRef.current?.focus());
+                return next;
+              });
+            }}
           >
-            <MdArrowBack size={24} />
+            <Search size={20} />
           </Button>
-          <div className="flex min-w-0 flex-1 items-center gap-3 text-left">
-            <img
-              className="h-10 w-10 flex-shrink-0 rounded-full object-cover"
-              src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
-              onError={(e) => {
-                e.currentTarget.src = personPic;
-              }}
-              alt="profile"
-            />
-            <div className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-semibold text-gray-900">
-                {partner?.name || "Deleted user"}
-              </span>
-              <span className="h-4 text-xs text-gray-500">
-                {partnerTyping ? (
-                  <span className="font-medium text-green-600">typing…</span>
-                ) : online ? (
-                  "Online"
-                ) : (
-                  formatLastSeen(partner?.lastSeenAt)
-                )}
-              </span>
-            </div>
-          </div>
         </div>
+        {searchOpen && (
+          <div className="flex items-center gap-2 border-t bg-purple-50/60 px-3 py-2">
+            <Search size={16} className="shrink-0 text-gray-400" />
+            <input
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void goToSearchHit(e.shiftKey ? -1 : 1);
+                } else if (e.key === "Escape") {
+                  closeSearch();
+                }
+              }}
+              placeholder="Search messages"
+              aria-label="Search messages in this chat"
+              className="min-w-0 flex-1 rounded-md border border-purple-100 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-[#641368]"
+            />
+            <span className="w-16 shrink-0 text-center text-xs text-gray-500">
+              {searching
+                ? "..."
+                : searchTotal === 0
+                  ? searchQuery.trim()
+                    ? "0/0"
+                    : ""
+                  : `${Math.min(searchIndex + 1, Math.max(searchHits.length, 1))}/${searchTotal}${searchHasMore ? "+" : ""}`}
+            </span>
+            <Button variant="ghost" size="icon" aria-label="Previous match" className="h-8 w-8" disabled={!searchHits.length && !searchHasMore} onClick={() => void goToSearchHit(-1)}>
+              <ChevronUp size={16} />
+            </Button>
+            <Button variant="ghost" size="icon" aria-label="Next match" className="h-8 w-8" disabled={!searchHits.length && !searchHasMore} onClick={() => void goToSearchHit(1)}>
+              <ChevronDown size={16} />
+            </Button>
+            <Button variant="ghost" size="icon" aria-label="Close search" className="h-8 w-8" onClick={closeSearch}>
+              <X size={16} />
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="relative min-h-0 flex-1">
@@ -786,6 +945,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                         <LinkifiedText
                           className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base"
                           text={msg.content.trim()}
+                          highlight={searchOpen ? searchQuery : undefined}
                         />
                       )
                     )}

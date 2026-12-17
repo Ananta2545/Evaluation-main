@@ -47,5 +47,7 @@ const messageSchema = new Schema(
 
 messageSchema.index({ chat: 1, createdAt: -1 });
 messageSchema.index({ chat: 1, sender: 1, status: 1 });
+// B5: text search scoped to one chat. Short queries fall back to an escaped regex (text indexes ignore <3 char terms).
+messageSchema.index({ chat: 1, content: 'text' }, { name: 'chat_content_text', weights: { content: 1 } });
 
 module.exports = model('Message', messageSchema);

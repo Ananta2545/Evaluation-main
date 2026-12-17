@@ -4,7 +4,7 @@ const HttpError = require("../utils/httpError");
 const { requireChatFor } = require("../utils/chatAccess");
 const { toMessageDto } = require("../utils/messageDto");
 const { kindOfMime } = require("../middleware/upload");
-const { createMessage, setReaction, editMessage, deleteMessage, advanceStatus } = require("../services/messageService");
+const { createMessage, searchMessages, setReaction, editMessage, deleteMessage, advanceStatus } = require("../services/messageService");
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -44,6 +44,19 @@ const listMessages = asyncHandler(async (req, res) => {
     .filter((m) => !(m.deletedFor || []).some((id) => String(id) === String(req.user._id)))
     .map((m) => toMessageDto(m, req.user._id));
   res.json({ success: true, messages, hasMore });
+});
+
+// GET /api/messages/:chatId/search?q=&before=&limit= — text search in one chat (newest match first)
+const searchInChat = asyncHandler(async (req, res) => {
+  const chat = await requireChatFor(req.params.chatId, req.user._id);
+  const result = await searchMessages({
+    chatId: chat._id,
+    viewerId: req.user._id,
+    query: req.query.q,
+    before: req.query.before,
+    limit: req.query.limit,
+  });
+  res.json({ success: true, ...result });
 });
 
 // PUT /api/messages/:messageId/reaction { emoji } — set/change/remove my reaction (REST fallback for the socket event)
@@ -125,4 +138,4 @@ const sendAttachments = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage, editMessageFor, deleteMessageFor };
+module.exports = { listMessages, searchInChat, markChatRead, sendAttachments, reactToMessage, editMessageFor, deleteMessageFor };

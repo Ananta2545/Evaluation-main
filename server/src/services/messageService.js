@@ -63,6 +63,53 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 	return { message, dto: toMessageDto(message, senderId) };
 };
 
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Searches messages inside one chat (B5), newest match first.
+ * Uses the `{ chat, content: 'text' }` index for normal words; very short or punctuation-only queries fall back to a
+ * safely escaped regex (MongoDB text indexes ignore terms shorter than 3 characters). `before` pages further back in
+ * time, so a client can collect every match. Messages deleted globally or "for me" are excluded.
+ */
+const searchMessages = async ({ chatId, viewerId, query, before = null, limit = 20 }) => {
+	const text = String(query ?? '').trim().slice(0, 200);
+	if (!text) throw new HttpError(400, 'Search query is empty');
+	const size = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
+	const useTextIndex = text.length >= 3;
+
+	const filter = { chat: chatId, isDeleted: { $ne: true }, deletedFor: { $ne: viewerId } };
+	if (useTextIndex) filter.$text = { $search: text };
+	else filter.content = { $regex: escapeRegex(text), $options: 'i' };
+
+	if (before) {
+		if (!mongoose.isValidObjectId(before)) throw new HttpError(400, 'Invalid "before" message');
+		const cursor = await Message.findOne({ _id: before, chat: chatId }, { createdAt: 1 }).lean();
+		if (!cursor) throw new HttpError(400, 'Unknown "before" message');
+		filter.$or = [
+			{ createdAt: { $lt: cursor.createdAt } },
+			{ createdAt: cursor.createdAt, _id: { $lt: cursor._id } },
+		];
+	}
+
+	// Total is the full match count (ignoring the "before" cursor) so clients can show "N results".
+	const totalFilter = { ...filter };
+	delete totalFilter.$or;
+	const [total, rows] = await Promise.all([
+		Message.countDocuments(totalFilter),
+		Message.find(filter)
+			.sort({ createdAt: -1, _id: -1 })
+			.limit(size + 1)
+			.populate('replyTo', replyFields)
+			.lean(),
+	]);
+	return {
+		query: text,
+		total,
+		hasMore: rows.length > size,
+		matches: rows.slice(0, size).map((m) => toMessageDto(m, viewerId)),
+	};
+};
+
 /**
  * Sets (or changes/removes) one person's reaction on one message.
  * An empty `emoji` removes that person's reaction; choosing another emoji replaces it, so there is at most one per person.
@@ -230,6 +277,7 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 
 module.exports = {
 	createMessage,
+	searchMessages,
 	setReaction,
 	editMessage,
 	deleteMessage,
