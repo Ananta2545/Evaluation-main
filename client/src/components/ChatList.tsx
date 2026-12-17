@@ -5,6 +5,10 @@ import { useAuth } from '~/context/AuthContext';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { formatListTime } from '~/utils/format';
+import { KeyBackupBanner } from '~/components/KeyBackupBanner';
+import { LogoutDialog } from '~/components/LogoutDialog';
+import { useDecrypted } from '~/context/E2EEContext';
+import type { LastMessage } from '~/types';
 import { chatTitle } from '~/utils/chats';
 import { previewOf } from '~/utils/messages';
 
@@ -20,6 +24,12 @@ interface ChatListProps {
 }
 
 const TypingText = ({ who }: { who?: string }) => <span className='font-medium text-green-600'>{who ? `${who} is typing…` : 'typing…'}</span>;
+
+// The last message of a chat, opened (it is stored encrypted)
+const PreviewText = ({ chatId, last }: { chatId: string; last: LastMessage }) => {
+	const { text, locked, pending } = useDecrypted(chatId, { _id: last._id, sender: last.senderId, enc: last.enc, content: last.content });
+	return <>{locked ? '🔒 Message locked' : pending ? '…' : previewOf(text, last.hasAttachments)}</>;
+};
 
 const GroupAvatar = () => (
 	<span className='flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-purple-100 text-[#641368]' aria-hidden>
@@ -80,7 +90,8 @@ let savedListScrollTop = 0;
 const ChatList = ({ chats, loading, typing = {}, onNewChat, onNewGroup }: ChatListProps) => {
 	const navigate = useNavigate();
 	const { chatId } = useParams();
-	const { user, logout } = useAuth();
+	const { user } = useAuth();
+	const [loggingOut, setLoggingOut] = useState(false);
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<Filter>('all');
 	const listRef = useRef<HTMLDivElement>(null);
@@ -109,10 +120,13 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat, onNewGroup }: ChatLi
 				<button type='button' aria-label='New group' title='New group' onClick={onNewGroup} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<Users size={22} />
 				</button>
-				<button type='button' aria-label='Log out' title='Log out' onClick={logout} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
+				<button type='button' aria-label='Log out' title='Log out' onClick={() => setLoggingOut(true)} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<LogOut size={20} />
 				</button>
 			</div>
+
+			<KeyBackupBanner />
+			{loggingOut && <LogoutDialog onClose={() => setLoggingOut(false)} />}
 
 			<div className='px-3 pb-2'>
 				<label className='flex h-10 items-center gap-3 rounded-full bg-gray-100 px-4 text-gray-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-purple-200'>
@@ -173,7 +187,7 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat, onNewGroup }: ChatLi
 										) : (
 											<>
 												{mine && last && !system && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
-												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''} ${system ? 'italic' : ''}`}>{author ? `${author}: ` : ''}{last ? previewOf(last.content, last.hasAttachments) : 'No messages yet'}</span>
+												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''} ${system ? 'italic' : ''}`}>{author ? `${author}: ` : ''}{last ? <PreviewText chatId={chat._id} last={last} /> : 'No messages yet'}</span>
 											</>
 										)
 									}

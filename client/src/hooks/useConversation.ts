@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
+import { rememberPlain, useE2EE } from '~/context/E2EEContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
+import type { Envelope } from '~/crypto/e2ee';
 import type { Message, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
@@ -20,6 +22,7 @@ type Pending = { text: string };
 export const useConversation = (chatId: string) => {
 	const { user } = useAuth();
 	const { socket } = useSocket();
+	const { encrypt, syncChat } = useE2EE();
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
@@ -118,14 +121,28 @@ export const useConversation = (chatId: string) => {
 		return () => timers.forEach(clearTimeout);
 	}, []);
 
+	// Encrypts the text for the chat's current key and sends it. If the key changed meanwhile (people joined or left), the
+	// server says so: the app gets the new key and tries once more.
 	const emitText = useCallback(
-		(id: string, text: string) => {
+		async (id: string, text: string, retried = false): Promise<void> => {
 			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
-				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
+			let enc: Envelope;
+			try {
+				enc = await encrypt(chatId, id, text);
+			} catch {
+				return setStatus(id, 'failed', ['sending']);
+			}
+			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, enc, _id: id }, async (err: Error | null, res?: { ok: boolean; code?: string }) => {
+				if (err) return setStatus(id, 'failed', ['sending']);
+				if (res?.ok) return;
+				if (!retried && (res?.code === 'KEY_ROTATION_REQUIRED' || res?.code === 'KEY_EPOCH_MISMATCH')) {
+					await syncChat(chatId, true).catch(() => {});
+					return emitText(id, text, true);
+				}
+				setStatus(id, 'failed', ['sending']);
 			});
 		},
-		[socket, chatId, setStatus]
+		[socket, chatId, setStatus, encrypt, syncChat]
 	);
 
 	// Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
@@ -166,6 +183,7 @@ export const useConversation = (chatId: string) => {
 			if (!content) return;
 			const id = makeMessageId();
 			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
+			rememberPlain(id, content); // shown at once; the server only ever has the encrypted copy
 			pending.current.set(id, { text: content });
 			emitText(id, content);
 			socket?.emit('stopTyping', { chatId });

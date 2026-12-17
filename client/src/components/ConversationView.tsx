@@ -4,7 +4,9 @@ import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPaus
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
+import { ChatKeyBanner, SecurityCodeDialog } from '~/components/ChatKeyBanner';
 import { GroupInfoDialog } from '~/components/GroupInfoDialog';
+import { useChatKeys, useDecrypted } from '~/context/E2EEContext';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
@@ -15,7 +17,7 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { chatTitle, memberLine } from '~/utils/chats';
 import { formatClock } from '~/utils/format';
@@ -24,6 +26,14 @@ const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
+/** The text of a bubble: opened here, because the server only has it encrypted */
+const MessageText = ({ chatId, msg }: { chatId: string; msg: Message }) => {
+	const { text, locked, pending } = useDecrypted(chatId, msg);
+	if (locked) return <p className='text-sm italic text-gray-500'>🔒 This message can't be opened on this device</p>;
+	if (pending) return <span className='my-1 block h-4 w-16 animate-pulse rounded bg-black/10' aria-label='Decrypting' />;
+	return text ? <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={text.trim()} /> : null;
+};
+
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
@@ -39,6 +49,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 	const [showInfo, setShowInfo] = useState(false);
+	const [showCodes, setShowCodes] = useState(false);
+	const keys = useChatKeys(chat._id);
 	// "Ann is typing", "Ann and Bob are typing", "3 people are typing": by first name, in a group
 	const nameOf = (id: string) => chat.members?.find((m) => m._id === id)?.name.split(' ')[0] || 'Someone';
 	const typers = typingIds.map(nameOf);
@@ -262,6 +274,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				</div>
 			</div>
 
+			<ChatKeyBanner chat={chat} keys={keys} onShowCodes={() => setShowCodes(true)} />
+			{showCodes && <SecurityCodeDialog chat={chat} fingerprints={keys.fingerprints} onClose={() => setShowCodes(false)} />}
+
 			<div
 				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
 				ref={bottomRef}
@@ -338,7 +353,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											</div>
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										<MessageText chatId={chat._id} msg={msg} />
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
@@ -419,7 +434,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				<ChatComposer
 					textareaRef={messageInputRef}
 					placeholder='Type a message'
-					disabled={!partner && !chat.isGroup}
+					disabled={(!partner && !chat.isGroup) || keys.status === 'blocked'}
 					value={newMessage}
 					onChange={(e) => {
 						setNewMessage(e.target.value);

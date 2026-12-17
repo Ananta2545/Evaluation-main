@@ -55,7 +55,7 @@ export const useChatInbox = (openChatId?: string) => {
 							: {
 									...c,
 									lastActivityAt: msg.createdAt,
-									lastMessage: { _id: msg._id, type: msg.type, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
+									lastMessage: { _id: msg._id, type: msg.type, enc: msg.enc, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
 									unreadCount: mine || looking || system ? c.unreadCount : (c.unreadCount || 0) + 1,
 								}
 					)
