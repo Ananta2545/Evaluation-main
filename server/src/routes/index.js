@@ -1,3 +1,4 @@
+
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { isLoggedIn } = require('../middleware/auth');
@@ -25,5 +26,8 @@ router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);
+
+// Add, change or remove a message reaction
+router.put('/messages/:chatId/:messageId/reaction', isLoggedIn, messages.updateReaction);
 
 module.exports = router;

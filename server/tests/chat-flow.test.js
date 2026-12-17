@@ -136,3 +136,230 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+
+// B2: Message reaction integration tests
+const reactionMessageId = '65f000000000000000000001';
+
+const reactionPath = () =>
+	`/messages/${chatId}/${reactionMessageId}/reaction`;
+
+const react = (token, emoji) =>
+	t.api('PUT', reactionPath(), {
+		token,
+		body: { emoji },
+	});
+
+const getReactionMessage = async () => {
+	const { body } = await t.api('GET', `/messages/${chatId}`, {
+		token: ann.token,
+	});
+
+	const message = body.messages.find(
+		(m) => m._id === reactionMessageId
+	);
+
+	assert.ok(message);
+	return message;
+};
+
+test('B2: a participant can add a reaction', async () => {
+	const result = await react(ann.token, '👍');
+
+	assert.equal(result.status, 200);
+	assert.equal(result.body.success, true);
+	assert.deepEqual(result.body.reactions, [
+		{ user: ann.user._id, emoji: '👍' },
+	]);
+});
+
+test('B2: a participant can change their reaction', async () => {
+	const result = await react(ann.token, '❤️');
+
+	assert.equal(result.status, 200);
+	assert.deepEqual(result.body.reactions, [
+		{ user: ann.user._id, emoji: '❤️' },
+	]);
+});
+
+test('B2: repeating a reaction does not create duplicates', async () => {
+	const result = await react(ann.token, '❤️');
+
+	assert.equal(result.status, 200);
+	assert.equal(result.body.reactions.length, 1);
+});
+
+test('B2: both participants can react to the same message', async () => {
+	const result = await react(bob.token, '❤️');
+
+	assert.equal(result.status, 200);
+	assert.equal(result.body.reactions.length, 2);
+
+	assert.ok(result.body.reactions.some(
+		(r) => r.user === ann.user._id && r.emoji === '❤️'
+	));
+
+	assert.ok(result.body.reactions.some(
+		(r) => r.user === bob.user._id && r.emoji === '❤️'
+	));
+});
+
+test('B2: reactions persist when messages are fetched again', async () => {
+	const message = await getReactionMessage();
+
+	assert.equal(message.reactions.length, 2);
+	assert.ok(message.reactions.every((r) => r.emoji === '❤️'));
+});
+
+test('B2: removing a reaction preserves the other participant reaction', async () => {
+	const result = await react(ann.token, null);
+
+	assert.equal(result.status, 200);
+	assert.deepEqual(result.body.reactions, [
+		{ user: bob.user._id, emoji: '❤️' },
+	]);
+});
+
+test('B2: removing the final reaction leaves an empty array', async () => {
+	const result = await react(bob.token, null);
+
+	assert.equal(result.status, 200);
+	assert.deepEqual(result.body.reactions, []);
+
+	const message = await getReactionMessage();
+	assert.deepEqual(message.reactions, []);
+});
+
+test('B2: unsupported and missing reaction emojis are refused', async () => {
+	for (const emoji of ['invalid', '🔥', '', 123, {}, undefined]) {
+		const result = await react(ann.token, emoji);
+		assert.equal(result.status, 400);
+	}
+});
+
+test('B2: reaction requests require authentication', async () => {
+	const result = await t.api('PUT', reactionPath(), {
+		body: { emoji: '👍' },
+	});
+
+	assert.equal(result.status, 401);
+});
+
+test('B2: outsiders cannot react to messages', async () => {
+	const result = await react(cat.token, '👍');
+
+	assert.equal(result.status, 404);
+
+	const message = await getReactionMessage();
+	assert.deepEqual(message.reactions, []);
+});
+
+test('B2: invalid message IDs are refused', async () => {
+	const result = await t.api(
+		'PUT',
+		`/messages/${chatId}/invalid-id/reaction`,
+		{
+			token: ann.token,
+			body: { emoji: '👍' },
+		}
+	);
+
+	assert.equal(result.status, 400);
+});
+
+test('B2: nonexistent messages are refused', async () => {
+	const result = await t.api(
+		'PUT',
+		`/messages/${chatId}/65f000000000000000000099/reaction`,
+		{
+			token: ann.token,
+			body: { emoji: '👍' },
+		}
+	);
+
+	assert.equal(result.status, 404);
+});
+
+test('B2: a message from another chat cannot be modified', async () => {
+	const other = await t.api('POST', '/chats', {
+		token: ann.token,
+		body: { userId: cat.user._id },
+	});
+
+	assert.equal(other.status, 201);
+
+	const result = await t.api(
+		'PUT',
+		`/messages/${other.body.chat._id}/${reactionMessageId}/reaction`,
+		{
+			token: ann.token,
+			body: { emoji: '👍' },
+		}
+	);
+
+	assert.equal(result.status, 404);
+});
+
+test('B2: reaction updates reach both participants live', async () => {
+	const a = await t.socketFor(ann.token);
+	const b = await t.socketFor(bob.token);
+
+	try {
+		const receivedByAnn = t.waitFor(a, 'messageReactionUpdated');
+		const receivedByBob = t.waitFor(b, 'messageReactionUpdated');
+
+		const [result, eventA, eventB] = await Promise.all([
+			react(ann.token, '😂'),
+			receivedByAnn,
+			receivedByBob,
+		]);
+
+		assert.equal(result.status, 200);
+
+		const expected = {
+			chatId,
+			messageId: reactionMessageId,
+			reactions: [
+				{ user: ann.user._id, emoji: '😂' },
+			],
+		};
+
+		assert.deepEqual(eventA, expected);
+		assert.deepEqual(eventB, expected);
+	} finally {
+		a.close();
+		b.close();
+	}
+});
+
+test('B2: concurrent requests cannot create duplicate reactions', async () => {
+	const results = await Promise.all([
+		react(ann.token, '👍'),
+		react(ann.token, '❤️'),
+		react(ann.token, '😂'),
+		react(ann.token, '😮'),
+		react(bob.token, '🙏'),
+	]);
+
+	for (const result of results) {
+		assert.equal(result.status, 200);
+	}
+
+	const message = await getReactionMessage();
+
+	assert.equal(message.reactions.length, 2);
+
+	assert.equal(
+		message.reactions.filter((r) => r.user === ann.user._id).length,
+		1
+	);
+
+	assert.equal(
+		message.reactions.filter((r) => r.user === bob.user._id).length,
+		1
+	);
+
+	assert.ok(message.reactions.some(
+		(r) => r.user === bob.user._id && r.emoji === '🙏'
+	));
+});
