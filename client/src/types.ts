@@ -26,6 +26,8 @@ export interface Message {
 	attachments?: Attachment[];
 	type?: 'text';
 	status: MessageStatus;
+	deleted?: boolean;
+	deletedAt?: string | null;
 	createdAt: string;
 }
 
@@ -39,7 +41,19 @@ export interface LastMessage {
 	hasAttachments: boolean;
 	senderId: string;
 	status: MessageStatus;
+	deleted?: boolean;
 	createdAt: string;
+}
+
+export type DeleteScope = 'me' | 'everyone';
+
+export interface MessageDeletedEvent {
+	chatId: string;
+	messageId: string;
+	scope: DeleteScope;
+	deletedAt?: string | null;
+	lastMessage: LastMessage | null;
+	unreadCount: number;
 }
 
 export interface ChatSummary {
