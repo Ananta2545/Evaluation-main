@@ -52,7 +52,7 @@ Client → server
 
 | Event | Payload | Notes |
 | --- | --- | --- |
-| `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error?, retryAfterMs? }` | text only; attachments go through REST; `retryAfterMs` is set when rate limited (see below) |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
@@ -67,6 +67,24 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+
+## Rate limiting
+
+Socket rate limits and abuse protection live in `server/src/socket/rateLimit.js` and are kept in the server process's memory.
+
+- **Keyed by user id, not socket id:** all open tabs and reconnects for a user share one budget.
+- **Checked before any database work:** `newMessage`, `typing`, and `stopTyping` hit the limiter before `findChatFor` so a flood is refused in memory without querying MongoDB.
+- **Token bucket:** each user gets a short burst that refills lazily at a steady rate, with separate buckets for messages and typing.
+
+| Event | Default burst / steady rate | Env variables | Over limit |
+| --- | --- | --- | --- |
+| `newMessage` | 20 burst, 5 / s | `MESSAGE_BURST`, `MESSAGE_PER_SEC` | Not saved; ack `{ ok: false, error, retryAfterMs }` |
+| `typing` / `stopTyping` | 10 burst, 2 / s | `TYPING_BURST`, `TYPING_PER_SEC` | Dropped silently (best effort) |
+
+- **Spam guard & cool-down:** either sending the same trimmed text more than `SPAM_REPEAT_MAX` (default `5`) times within `SPAM_REPEAT_WINDOW_SECONDS` (`10` s), or hitting `ABUSE_STRIKES` (`30`) bucket refusals within `ABUSE_STRIKE_WINDOW_SECONDS` (`10` s), starts a cool-down of `ABUSE_COOLDOWN_SECONDS` (`30` s). During a cool-down, every `newMessage` is refused with `retryAfterMs` (without consuming tokens) and typing events are dropped.
+- **Throttled, never disconnected:** sockets stay connected during rate limits and cool-downs so legitimate retries do not trigger reconnect storms. A periodic `60` s sweep removes only full buckets and expired guard state, so active limits are not reset by disconnecting.
+- **Client handling:** `useConversation` marks refused messages `failed` (allowing "Not sent, tap to retry" once the wait ends) and shows one deduplicated warning toast (`id: 'rate-limited'`).
+- **Scope & limitation:** `message_delivered`, `messages_read`, and REST attachment uploads (`POST /messages/attachments`) are not covered by these limits. Because counters live in process memory, running multiple server instances (see assignment D2) multiplies a user's effective limit by the number of instances; the limiter sits behind a small function interface in `server/src/socket/rateLimit.js` so it can be swapped for a Redis-backed store later.
 
 ## REST API
 
