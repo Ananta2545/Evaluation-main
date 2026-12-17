@@ -2,13 +2,18 @@
 // Data is lost when you stop it. Use a real MongoDB (see README) for anything you want to keep.
 //   npm run dev:memory
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+
+const seed = () =>
+	new Promise((resolve, reject) => {
+		execFile(process.execPath, [path.join(__dirname, 'seed.js')], { stdio: 'inherit', env: process.env }, (err) => (err ? reject(err) : resolve()));
+	});
 
 (async () => {
 	const mongod = await MongoMemoryServer.create();
 	process.env.MONGO_URI = mongod.getUri('vedaz-chat');
-	execFileSync(process.execPath, [path.join(__dirname, 'seed.js')], { stdio: 'inherit', env: process.env });
+	await seed();
 	require('../src/index.js');
 	const stop = async () => {
 		await mongod.stop();
@@ -16,4 +21,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 	};
 	process.on('SIGINT', stop);
 	process.on('SIGTERM', stop);
-})();
+})().catch((e) => {
+	console.error(e);
+	process.exit(1);
+});

@@ -4,7 +4,7 @@ const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, editMessage: editMessageService, advanceStatus } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -35,6 +35,18 @@ const markChatRead = asyncHandler(async (req, res) => {
 	res.json({ success: true, updated: updated.length });
 });
 
+// PATCH /api/messages/:chatId/:messageId { content }: the sender has 15 minutes to edit their text
+const editMessage = asyncHandler(async (req, res) => {
+	const chat = await requireChatFor(req.params.chatId, req.user._id);
+	const { dto } = await editMessageService({
+		chat,
+		messageId: req.params.messageId,
+		senderId: req.user._id,
+		content: req.body?.content,
+	});
+	res.json({ success: true, message: dto });
+});
+
 // POST /api/messages/attachments (multipart: chatId, content?, id?, files[])
 const sendAttachments = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.body.chatId, req.user._id);
@@ -57,4 +69,4 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+module.exports = { listMessages, markChatRead, editMessage, sendAttachments };

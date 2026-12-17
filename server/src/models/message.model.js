@@ -22,6 +22,8 @@ const messageSchema = new Schema(
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
+		// Set when the sender edits the text; null until then
+		editedAt: { type: Date, default: null },
 	},
 	{ timestamps: true }
 );

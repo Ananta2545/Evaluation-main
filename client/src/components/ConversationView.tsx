@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Pencil } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -13,12 +13,13 @@ import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
-import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import { errorMessage, fileUrl } from '~/lib/api';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, editMessage, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,8 +35,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [editingId, setEditingId] = useState<string | null>(null);
+	const [editDraft, setEditDraft] = useState('');
+	const [savingEdit, setSavingEdit] = useState(false);
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+
+	const canEdit = (msg: Message) =>
+		msg.sender === user?._id &&
+		(!msg.type || msg.type === 'text') &&
+		!msg.attachments?.length &&
+		msg.status !== 'sending' &&
+		msg.status !== 'failed' &&
+		Date.now() - new Date(msg.createdAt).getTime() <= EDIT_WINDOW_MS;
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -206,7 +218,43 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (others.length) sendFiles(others, 'Files');
 	};
 
+	const startEditing = (msg: Message) => {
+		if (recording) return;
+		setEditingId(msg._id);
+		setEditDraft(msg.content);
+		setTimeout(() => messageInputRef.current?.focus(), 0);
+	};
+
+	const cancelEditing = () => {
+		setEditingId(null);
+		setEditDraft('');
+		setSavingEdit(false);
+	};
+
+	const handleSaveEdit = async () => {
+		if (!editingId || savingEdit) return;
+		const content = editDraft.trim();
+		if (!content) {
+			toast.error('Message cannot be empty');
+			return;
+		}
+		setSavingEdit(true);
+		try {
+			await editMessage(editingId, content);
+			setEditingId(null);
+			setEditDraft('');
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not edit message'));
+		} finally {
+			setSavingEdit(false);
+		}
+	};
+
 	const handleEnterSend = () => {
+		if (editingId) {
+			void handleSaveEdit();
+			return;
+		}
 		sendStagedFiles();
 		if (newMessage.trim()) {
 			send(newMessage);
@@ -309,7 +357,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{isUserMessage && canEdit(msg) && (
+												<button
+													type='button'
+													onClick={() => startEditing(msg)}
+													aria-label='Edit message'
+													title='Edit message'
+													className='mr-0.5 rounded p-0.5 opacity-70 hover:bg-black/10 hover:opacity-100'
+												>
+													<Pencil className='inline h-3 w-3' />
+												</button>
+											)}
 											<span>{formatClock(msg.createdAt)}</span>
+											{msg.editedAt && <span className='italic'>edited</span>}
 											{isUserMessage && (
 												<span>
 													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
@@ -369,7 +429,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				<input type='file' multiple accept='image/png, image/jpeg, image/jpg, image/gif' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Images')} ref={imageRef} />
 				<input type='file' multiple accept='.pdf,.doc,.docx' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Files')} ref={fileRef} />
 				<input type='file' multiple accept='video/*' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Videos')} ref={videoRef} />
-				{stagedFiles.length > 0 && (
+				{!editingId && stagedFiles.length > 0 && (
 					<div className='mb-2 flex gap-2 overflow-x-auto px-1 pb-1'>
 						{stagedFiles.map(({ id, file, preview }) => (
 							<div key={id} className='relative flex h-20 w-20 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg border border-purple-100 bg-purple-50'>
@@ -385,58 +445,76 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						))}
 					</div>
 				)}
+				{editingId && (
+					<div className='mb-2 flex items-center justify-between gap-2 rounded-xl bg-purple-50 px-3 py-2 text-sm text-purple-800'>
+						<span className='font-medium'>Editing message</span>
+						<button type='button' onClick={cancelEditing} disabled={savingEdit} className='text-xs font-semibold text-purple-700 underline hover:text-purple-900 disabled:opacity-50'>
+							Cancel
+						</button>
+					</div>
+				)}
 				<ChatComposer
 					textareaRef={messageInputRef}
-					placeholder='Type a message'
-					disabled={!partner}
-					value={newMessage}
+					placeholder={editingId ? 'Edit message' : 'Type a message'}
+					disabled={!partner || savingEdit}
+					value={editingId ? editDraft : newMessage}
 					onChange={(e) => {
+						if (editingId) {
+							setEditDraft(e.target.value);
+							return;
+						}
 						setNewMessage(e.target.value);
 						if (e.target.value.trim()) notifyTyping();
 					}}
 					onSend={handleEnterSend}
-					onPaste={handlePaste}
+					onPaste={editingId ? undefined : handlePaste}
 					leading={
-						<>
-							<DropdownMenu>
-								<DropdownMenuTrigger asChild>
-									<Button variant='ghost' size='icon' type='button' aria-label='Attach a file' title='Attach a file' className={composerIconClass}>
-										<MdAttachFile />
-									</Button>
-								</DropdownMenuTrigger>
-								<DropdownMenuContent side='top' align='start' className='w-44 rounded-xl border-gray-200 p-1.5 shadow-lg'>
-									<DropdownMenuItem onSelect={() => setTimeout(() => imageRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
-										<MdImage size={18} className='text-purple-600' />
-										Photo
-									</DropdownMenuItem>
-									<DropdownMenuItem onSelect={() => setTimeout(() => videoRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
-										<MdVideocam size={18} className='text-purple-600' />
-										Video
-									</DropdownMenuItem>
-									<DropdownMenuItem onSelect={() => setTimeout(() => fileRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
-										<MdFileCopy size={18} className='text-purple-600' />
-										Document
-									</DropdownMenuItem>
-								</DropdownMenuContent>
-							</DropdownMenu>
-							{recording && (
-								<>
-									<Button variant='ghost' size='icon' type='button' aria-label='Discard recording' title='Discard recording' onClick={cancelRecording} className={`${composerIconClass} text-red-500 hover:text-red-600`}>
-										<MdDelete />
-									</Button>
-									<span className='ml-1 flex shrink-0 items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold tabular-nums text-red-600'>
-										<span className={`h-1.5 w-1.5 rounded-full bg-red-500 ${recordingPaused ? '' : 'animate-pulse'}`} />
-										{Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}
-									</span>
-									<Button variant='ghost' size='icon' type='button' aria-label={recordingPaused ? 'Resume recording' : 'Pause recording'} title={recordingPaused ? 'Resume recording' : 'Pause recording'} onClick={togglePauseRecording} className={`${composerIconClass} text-red-500 hover:text-red-600`}>
-										{recordingPaused ? <MdMic /> : <MdPause />}
-									</Button>
-								</>
-							)}
-						</>
+						editingId ? undefined : (
+							<>
+								<DropdownMenu>
+									<DropdownMenuTrigger asChild>
+										<Button variant='ghost' size='icon' type='button' aria-label='Attach a file' title='Attach a file' className={composerIconClass}>
+											<MdAttachFile />
+										</Button>
+									</DropdownMenuTrigger>
+									<DropdownMenuContent side='top' align='start' className='w-44 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+										<DropdownMenuItem onSelect={() => setTimeout(() => imageRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+											<MdImage size={18} className='text-purple-600' />
+											Photo
+										</DropdownMenuItem>
+										<DropdownMenuItem onSelect={() => setTimeout(() => videoRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+											<MdVideocam size={18} className='text-purple-600' />
+											Video
+										</DropdownMenuItem>
+										<DropdownMenuItem onSelect={() => setTimeout(() => fileRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+											<MdFileCopy size={18} className='text-purple-600' />
+											Document
+										</DropdownMenuItem>
+									</DropdownMenuContent>
+								</DropdownMenu>
+								{recording && (
+									<>
+										<Button variant='ghost' size='icon' type='button' aria-label='Discard recording' title='Discard recording' onClick={cancelRecording} className={`${composerIconClass} text-red-500 hover:text-red-600`}>
+											<MdDelete />
+										</Button>
+										<span className='ml-1 flex shrink-0 items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold tabular-nums text-red-600'>
+											<span className={`h-1.5 w-1.5 rounded-full bg-red-500 ${recordingPaused ? '' : 'animate-pulse'}`} />
+											{Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}
+										</span>
+										<Button variant='ghost' size='icon' type='button' aria-label={recordingPaused ? 'Resume recording' : 'Pause recording'} title={recordingPaused ? 'Resume recording' : 'Pause recording'} onClick={togglePauseRecording} className={`${composerIconClass} text-red-500 hover:text-red-600`}>
+											{recordingPaused ? <MdMic /> : <MdPause />}
+										</Button>
+									</>
+								)}
+							</>
+						)
 					}
 					action={
-						recording ? (
+						editingId ? (
+							<Button type='button' aria-label='Save edit' title='Save edit' disabled={savingEdit || !editDraft.trim()} onClick={() => void handleSaveEdit()} className={composerActionClass}>
+								{savingEdit ? <LoaderCircle className='animate-spin' /> : <Check />}
+							</Button>
+						) : recording ? (
 							<Button type='button' aria-label='Send voice message' title='Send voice message' onClick={() => stopRecording(true)} className={composerActionClass}>
 								<MdSend className='ml-0.5' />
 							</Button>
