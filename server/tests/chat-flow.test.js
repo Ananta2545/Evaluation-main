@@ -136,3 +136,57 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+test('message reactions: add, change, remove live and survive reload', async () => {
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const messageId = '65f000000000000000000001';
+
+	// Ann reacts with 👍; both Ann and Bob see it live
+	const bGot1 = t.waitFor(b, 'messageReaction');
+	const aAck1 = await new Promise((r) => a.emit('reactToMessage', { chatId, messageId, emoji: '👍' }, r));
+	assert.equal(aAck1.ok, true);
+	assert.deepEqual(aAck1.reactions, [{ user: ann.user._id, emoji: '👍' }]);
+	assert.deepEqual(await bGot1, { chatId, messageId, reactions: [{ user: ann.user._id, emoji: '👍' }] });
+
+	// Bob reacts with ❤️; both reactions are kept
+	const aGot2 = t.waitFor(a, 'messageReaction');
+	const bAck2 = await new Promise((r) => b.emit('reactToMessage', { chatId, messageId, emoji: '❤️' }, r));
+	assert.equal(bAck2.ok, true);
+	assert.equal((await aGot2).reactions.length, 2);
+
+	// Ann changes her reaction to 😂 (one reaction per person per message)
+	const bGot3 = t.waitFor(b, 'messageReaction');
+	const aAck3 = await new Promise((r) => a.emit('reactToMessage', { chatId, messageId, emoji: '😂' }, r));
+	assert.equal(aAck3.ok, true);
+	const afterChange = await bGot3;
+	assert.deepEqual(afterChange.reactions, [
+		{ user: ann.user._id, emoji: '😂' },
+		{ user: bob.user._id, emoji: '❤️' },
+	]);
+
+	// Reloading messages from REST still shows the reactions
+	const loaded = (await t.api('GET', `/messages/${chatId}`, { token: bob.token })).body.messages.find((m) => m._id === messageId);
+	assert.deepEqual(loaded.reactions, afterChange.reactions);
+
+	// Ann taps 😂 again to remove her reaction
+	const bGot4 = t.waitFor(b, 'messageReaction');
+	await new Promise((r) => a.emit('reactToMessage', { chatId, messageId, emoji: '😂' }, r));
+	assert.deepEqual((await bGot4).reactions, [{ user: bob.user._id, emoji: '❤️' }]);
+
+	// REST endpoint also toggles reactions
+	const restRes = await t.api('PUT', `/messages/${messageId}/reaction`, { token: bob.token, body: { emoji: '❤️' } });
+	assert.equal(restRes.status, 200);
+	assert.deepEqual(restRes.body.reactions, []);
+});
+
+test('outsiders and invalid reaction inputs are refused', async () => {
+	const c = await t.socketFor(cat.token);
+	const messageId = '65f000000000000000000001';
+
+	const outsiderSocket = await new Promise((r) => c.emit('reactToMessage', { chatId, messageId, emoji: '👍' }, r));
+	assert.equal(outsiderSocket.ok, false);
+
+	assert.equal((await t.api('PUT', `/messages/${messageId}/reaction`, { token: cat.token, body: { emoji: '👍' } })).status, 404);
+	assert.equal((await t.api('PUT', '/messages/not-an-id/reaction', { token: ann.token, body: { emoji: '👍' } })).status, 400);
+	assert.equal((await t.api('PUT', `/messages/${messageId}/reaction`, { token: ann.token, body: { emoji: 'x'.repeat(17) } })).status, 400);
+});

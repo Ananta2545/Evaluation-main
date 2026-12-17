@@ -4,8 +4,10 @@ const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
+const HttpError = require('../utils/httpError');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const MAX_EMOJI_LENGTH = 16;
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +59,37 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Adds, changes, or removes a user's reaction on a message (one reaction per person per message).
+ * Passing the same emoji again (or an empty emoji) removes the existing reaction.
+ */
+const reactToMessage = async ({ chat, messageId, userId, emoji }) => {
+	if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const normalized = typeof emoji === 'string' ? emoji.trim() : '';
+	if (normalized.length > MAX_EMOJI_LENGTH || /\s/.test(normalized)) {
+		throw new HttpError(400, 'Invalid reaction emoji');
+	}
+
+	const message = await Message.findOne({ _id: messageId, chat: chat._id });
+	if (!message) throw new HttpError(404, 'Message not found');
+
+	const existingIndex = message.reactions.findIndex((r) => String(r.user) === String(userId));
+	if (!normalized || (existingIndex !== -1 && message.reactions[existingIndex].emoji === normalized)) {
+		if (existingIndex !== -1) message.reactions.splice(existingIndex, 1);
+	} else if (existingIndex !== -1) {
+		message.reactions[existingIndex].emoji = normalized;
+	} else {
+		message.reactions.push({ user: userId, emoji: normalized });
+	}
+
+	await message.save();
+
+	const reactions = toMessageDto(message).reactions;
+	const payload = { chatId: String(chat._id), messageId: String(message._id), reactions };
+	for (const participantId of chat.participants) {
+		emitToUser(participantId, 'messageReaction', payload);
+	}
+	return payload;
+};
+
+module.exports = { createMessage, advanceStatus, reactToMessage, isOnline };
