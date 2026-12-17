@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
@@ -20,6 +21,7 @@ type Pending = { text: string };
 export const useConversation = (chatId: string) => {
 	const { user } = useAuth();
 	const { socket } = useSocket();
+	const queryClient = useQueryClient();
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
@@ -97,6 +99,12 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
+	});
+
+	useSocketEvent<{ chatId: string; messageId: string; starred: boolean }>('message_starred', (e) => {
+		queryClient.invalidateQueries({ queryKey: ['starred-messages'] });
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, starred: e.starred } : m)));
 	});
 
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
@@ -191,5 +199,19 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	const toggleStar = useCallback(
+		async (messageId: string, nextStarred: boolean) => {
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, starred: nextStarred } : m)));
+			try {
+				await api.put(`/messages/${messageId}/star`, { starred: nextStarred });
+				queryClient.invalidateQueries({ queryKey: ['starred-messages'] });
+			} catch (err) {
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, starred: !nextStarred } : m)));
+				toast.error(errorMessage(err, 'Could not update star'));
+			}
+		},
+		[queryClient]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, toggleStar };
 };

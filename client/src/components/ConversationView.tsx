@@ -1,7 +1,7 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown, Clock, Forward, LoaderCircle, Star } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
@@ -14,7 +14,7 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
@@ -22,11 +22,20 @@ const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
-export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
+export const ConversationView = ({
+	chat,
+	onForward,
+	onOpenStarred,
+}: {
+	chat: ChatSummary;
+	onForward: (message: Message) => void;
+	onOpenStarred: () => void;
+}) => {
 	const navigate = useNavigate();
+	const location = useLocation();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, toggleStar } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,8 +43,23 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [highlightedId, setHighlightedId] = useState<string | null>(null);
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+	const pendingHighlight = (location.state as { highlightMessageId?: string } | null)?.highlightMessageId;
+
+	// Jump to a starred message when opened from the Starred Messages dialog
+	useEffect(() => {
+		if (loading || !pendingHighlight) return;
+		const target = bottomRef.current?.querySelector(`[data-message-id="${pendingHighlight}"]`);
+		if (!target) return;
+		stickToBottom.current = false;
+		target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		setHighlightedId(pendingHighlight);
+		navigate(location.pathname, { replace: true, state: null });
+		const timer = setTimeout(() => setHighlightedId(null), 2000);
+		return () => clearTimeout(timer);
+	}, [loading, pendingHighlight, messages.length, location.pathname, navigate]);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -238,6 +262,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						</div>
 					</div>
 				</div>
+				<Button variant='ghost' size='icon' className='text-gray-600 hover:text-[#641368]' aria-label='Starred messages' title='Starred messages' onClick={onOpenStarred}>
+					<Star size={19} />
+				</Button>
 			</div>
 
 			<div
@@ -281,12 +308,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const canAct = msg.status !== 'sending' && msg.status !== 'failed';
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div
+									data-message-id={msg._id}
+									className={`group flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`}
+									key={msg._id}
+								>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm transition-shadow lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${
+											highlightedId === msg._id ? 'ring-2 ring-[#641368]/70 ring-offset-2' : ''
+										}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -301,14 +335,54 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
 												</svg>
 											))}
+										{canAct && (
+											<div className='absolute right-1.5 top-1.5 z-10'>
+												<DropdownMenu>
+													<DropdownMenuTrigger asChild>
+														<button
+															type='button'
+															aria-label='Message actions'
+															className={`flex h-6 w-6 items-center justify-center rounded-full text-gray-500 transition-opacity hover:bg-black/5 hover:text-gray-800 focus:opacity-100 data-[state=open]:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 ${
+																isUserMessage ? 'bg-[#FFE1FE]/90' : 'bg-white/90'
+															}`}
+														>
+															<ChevronDown className='h-4 w-4' />
+														</button>
+													</DropdownMenuTrigger>
+													<DropdownMenuContent align={isUserMessage ? 'end' : 'start'} className='w-40 rounded-xl border-gray-200 p-1 shadow-lg'>
+														<DropdownMenuItem
+															onSelect={() => toggleStar(msg._id, !msg.starred)}
+															className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+														>
+															<Star className={`h-4 w-4 ${msg.starred ? 'fill-amber-400 text-amber-500' : 'text-gray-500'}`} />
+															{msg.starred ? 'Unstar' : 'Star'}
+														</DropdownMenuItem>
+														<DropdownMenuItem
+															onSelect={() => onForward(msg)}
+															className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+														>
+															<Forward className='h-4 w-4 text-gray-500' />
+															Forward
+														</DropdownMenuItem>
+													</DropdownMenuContent>
+												</DropdownMenu>
+											</div>
+										)}
+										{msg.forwarded && (
+											<p className={`mb-1 flex items-center gap-1 pr-5 text-[11px] italic ${isUserMessage ? 'text-black/60' : 'text-gray-500'}`}>
+												<Forward className='h-3 w-3 shrink-0' />
+												Forwarded
+											</p>
+										)}
 										{msg.attachments?.map((attachment, index) => (
 											<div className='mb-2 max-w-[100%]' key={index}>
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
 											</div>
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{msg.content && <LinkifiedText className='whitespace-pre-wrap pr-5 text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{msg.starred && <Star className='inline h-3 w-3 fill-amber-400 text-amber-500' aria-label='Starred' />}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>

@@ -26,7 +26,14 @@ export interface Message {
 	attachments?: Attachment[];
 	type?: 'text';
 	status: MessageStatus;
+	forwarded?: boolean;
+	starred?: boolean;
 	createdAt: string;
+}
+
+export interface StarredMessage extends Message {
+	senderName: string;
+	chatPartner: { _id: string; name: string; avatarUrl?: string } | null;
 }
 
 export interface Partner extends User {
