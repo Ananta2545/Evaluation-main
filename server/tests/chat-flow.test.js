@@ -102,6 +102,9 @@ test('messages come in pages, oldest first, with a "before" cursor', async () =>
 	const page1 = (await t.api('GET', `/messages/${chatId}?limit=3`, { token: ann.token })).body;
 	assert.deepEqual(page1.messages.map((m) => m.content), ['m3', 'm4', 'm5']);
 	assert.equal(page1.hasMore, true);
+	const page1ForBob = (await t.api('GET', `/messages/${chatId}?limit=3`, { token: bob.token })).body;
+	assert.equal(page1ForBob.hasMore, page1.hasMore);
+	assert.deepEqual(page1ForBob.messages.map((m) => m._id), page1.messages.map((m) => m._id));
 	const page2 = (await t.api('GET', `/messages/${chatId}?limit=3&before=${page1.messages[0]._id}`, { token: ann.token })).body;
 	assert.deepEqual(page2.messages.map((m) => m.content), ['twice', 'm1', 'm2']);
 });

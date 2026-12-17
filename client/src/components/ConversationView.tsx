@@ -26,9 +26,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, hasMore, loadingOlder, olderError, loadOlder, partnerTyping, send, sendFiles, retry, notifyTyping } =
+		useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const prependScroll = useRef<{ height: number; top: number } | null>(null);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -41,9 +43,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
+		if (prependScroll.current && !loadingOlder) {
+			const previous = prependScroll.current;
+			el.scrollTop = previous.top + el.scrollHeight - previous.height;
+			prependScroll.current = null;
+			return;
+		}
 		const last = messages[messages.length - 1];
 		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
-	}, [messages, uploads, partnerTyping, loading, user?._id]);
+	}, [messages, uploads, partnerTyping, loading, loadingOlder, user?._id]);
+
+	const loadPreviousPage = () => {
+		const el = bottomRef.current;
+		if (el && hasMore && !loadingOlder) prependScroll.current = { height: el.scrollHeight, top: el.scrollTop };
+		loadOlder();
+	};
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -246,6 +260,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					if (el.scrollTop <= 80 && hasMore && !loadingOlder) loadPreviousPage();
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -270,6 +285,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 				{!loading ? (
 					<>
+						{hasMore && (
+							<div className='flex justify-center py-1' aria-live='polite'>
+								{loadingOlder ? (
+									<LoaderCircle className='h-5 w-5 animate-spin text-[#641368]' aria-label='Loading older messages' />
+								) : olderError ? (
+									<button type='button' onClick={loadPreviousPage} className='text-sm text-red-600 underline'>
+										{olderError}. Tap to retry
+									</button>
+								) : null}
+							</div>
+						)}
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
 						{!error && messages.length === 0 && uploads.length === 0 && (
 							<div className='flex justify-center'>
