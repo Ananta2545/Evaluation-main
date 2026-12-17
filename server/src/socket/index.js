@@ -4,11 +4,13 @@ const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { isId, findChatFor, otherParticipant } = require('../utils/chatAccess');
-const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
+const { setIO, userRoom, emitToUser, isOnline, openAppsOf } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 const { createAbuseGuard, refuse } = require('../services/abuseGuard');
 
 const MAX_LENGTH = 4000;
+// The biggest real event (a 4000-character message, or 500 message ids) is far smaller; Socket.IO's default is 1 MB
+const MAX_PACKET_BYTES = 64 * 1024;
 
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
@@ -36,6 +38,8 @@ const setupSocket = (httpServer, { limits } = {}) => {
 		// A frozen app is dropped after at most ~25 s, so events stop going to dead sockets
 		pingInterval: 15000,
 		pingTimeout: 10000,
+		// A bigger packet closes the connection before it is even read
+		maxHttpBufferSize: MAX_PACKET_BYTES,
 	});
 	setIO(io);
 
@@ -43,10 +47,11 @@ const setupSocket = (httpServer, { limits } = {}) => {
 		try {
 			const payload = verifyToken(socket.handshake.auth?.token);
 			socket.data.userId = String(payload.sub);
-			next();
 		} catch {
-			next(new Error('unauthorized'));
+			return next(new Error('unauthorized'));
 		}
+		if (openAppsOf(socket.data.userId) >= guard.limits.socketsPerUser) return next(new Error('too_many_connections'));
+		next();
 	});
 
 	io.on('connection', (socket) => {

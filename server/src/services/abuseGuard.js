@@ -17,6 +17,8 @@ const DEFAULT_LIMITS = {
 	duplicate: { max: 3, windowMs: 60_000, minLength: 10 },
 	// More than `after` refused messages in `windowMs` is a script, not a person: no messages at all for `forMs`
 	mute: { after: 20, windowMs: 10_000, forMs: 60_000 },
+	// Open apps (sockets) of one person at the same time: each costs memory, and database work when it connects
+	socketsPerUser: 10,
 };
 
 // Texts remembered per person for the spam guard: more than the message limit lets through in a minute
@@ -35,7 +37,7 @@ const textKey = (content) => crypto.createHash('sha1').update(content.toLowerCas
 
 // Tests pass a few smaller limits; every limit that is not given keeps its default
 const mergeLimits = (overrides = {}) =>
-	Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([name, value]) => [name, { ...value, ...overrides[name] }]));
+	Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([name, value]) => [name, typeof value === 'object' ? { ...value, ...overrides[name] } : overrides[name] ?? value]));
 
 /** Every check returns null when the event may go ahead, or else the refusal to send back */
 const createAbuseGuard = (overrides) => {
