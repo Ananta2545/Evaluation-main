@@ -5,12 +5,13 @@ const { io: connect } = require('socket.io-client');
 const createApp = require('../src/app');
 const setupSocket = require('../src/socket');
 
-// Boots the whole server on a throw-away in-memory MongoDB and a random port
-const startTestServer = async () => {
+// Boots the whole server on a throw-away in-memory MongoDB and a random port.
+// `limits`: smaller socket limits for a test (see DEFAULT_LIMITS in services/abuseGuard.js)
+const startTestServer = async ({ limits } = {}) => {
 	const mongod = await MongoMemoryServer.create();
 	await mongoose.connect(mongod.getUri());
 	const server = http.createServer(createApp());
-	const io = setupSocket(server);
+	const io = setupSocket(server, { limits });
 	await new Promise((r) => server.listen(0, r));
 	const url = `http://localhost:${server.address().port}`;
 

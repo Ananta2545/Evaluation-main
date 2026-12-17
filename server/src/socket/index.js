@@ -6,6 +6,7 @@ const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { createAbuseGuard, refuse } = require('../services/abuseGuard');
 
 const MAX_LENGTH = 4000;
 
@@ -17,16 +18,19 @@ const partnerIdsOf = async (userId) => {
 /**
  * Socket events (client -> server)
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *                                             ack: { ok: true } or { ok: false, code, error, retryAfterMs? }
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
- *   typing { chatId } / stopTyping { chatId }
+ *   typing { chatId } / stopTyping { chatId }  optional ack, like newMessage's
+ * Every event is limited per person, before any database work (services/abuseGuard.js; `limits` overrides it in tests).
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
-const setupSocket = (httpServer) => {
+const setupSocket = (httpServer, { limits } = {}) => {
+	const guard = createAbuseGuard(limits);
 	const io = new Server(httpServer, {
 		cors: { origin: env.clientOrigins, credentials: true },
 		// A frozen app is dropped after at most ~25 s, so events stop going to dead sockets
@@ -54,22 +58,27 @@ const setupSocket = (httpServer) => {
 		socket.on('newMessage', async (payload, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
+				// First, before anything costs a database query: a flood is refused almost for free
+				const limited = guard.takeMessage(me);
+				if (limited) return reply(limited);
 				const { chatId, message, _id: id } = payload ?? {};
 				const content = typeof message === 'string' ? message.trim() : '';
-				if (!content) return reply({ ok: false, error: 'Message is empty' });
-				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
+				if (!content) return reply(refuse('EMPTY', 'Message is empty'));
+				if (content.length > MAX_LENGTH) return reply(refuse('TOO_LONG', `Message is too long (max ${MAX_LENGTH} characters)`));
 				const chat = await findChatFor(chatId, me);
-				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				if (!chat) return reply(refuse('NOT_FOUND', 'Chat not found'));
 				// The receiver comes from the chat, never from the client
 				await createMessage({ chat, senderId: me, id, content });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
-				reply({ ok: false, error: 'Could not send the message' });
+				reply(refuse('SERVER_ERROR', 'Could not send the message'));
 			}
 		});
 
+		// Over the limit: dropped, there is nobody to answer (the app sends one per arriving message)
 		const statusHandler = (status) => async (payload) => {
+			if (guard.takeReceipt(me)) return;
 			try {
 				const { chatId, messageIds } = payload ?? {};
 				if (!Array.isArray(messageIds) || !messageIds.length) return;
@@ -83,12 +92,19 @@ const setupSocket = (httpServer) => {
 		socket.on('message_delivered', statusHandler('delivered'));
 		socket.on('messages_read', statusHandler('read'));
 
-		const typingHandler = (event) => async (payload) => {
+		// Typing is best effort: over the limit it is dropped before the database lookup (the app hides "typing…" after
+		// 6 s anyway). A caller that asks for an ack is told why.
+		const typingHandler = (event) => async (payload, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			const limited = guard.takeTyping(me);
+			if (limited) return reply(limited);
 			try {
 				const chat = await findChatFor(payload?.chatId, me);
-				if (chat) emitToUser(otherParticipant(chat, me), event, { chatId: String(chat._id), senderId: me });
+				if (!chat) return reply(refuse('NOT_FOUND', 'Chat not found'));
+				emitToUser(otherParticipant(chat, me), event, { chatId: String(chat._id), senderId: me });
+				reply({ ok: true });
 			} catch {
-				/* typing is best effort */
+				reply(refuse('SERVER_ERROR', 'Could not send typing'));
 			}
 		};
 		socket.on('typing', typingHandler('typing'));
