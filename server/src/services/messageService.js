@@ -1,9 +1,10 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
-const { toMessageDto } = require('../utils/messageDto');
+const HttpError = require('../utils/httpError');
+const { toMessageDto, toReactionDtos } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { requireChatFor, otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -57,4 +58,44 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Sets, replaces, or removes a user's reaction on a message (one reaction per user per message).
+ * Passing the same emoji again (or null/'') removes the reaction. Broadcasts `messageReaction` to both participants.
+ */
+const toggleReaction = async ({ messageId, userId, emoji }) => {
+	if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const clearing = emoji === null || emoji === '';
+	if (!clearing && (typeof emoji !== 'string' || !Message.ALLOWED_REACTIONS.includes(emoji))) {
+		throw new HttpError(400, 'Unsupported reaction emoji');
+	}
+
+	const message = await Message.findById(messageId, { chat: 1, reactions: 1 }).lean();
+	if (!message) throw new HttpError(404, 'Message not found');
+	// Checks participant membership; returns 404 so outsiders cannot probe message ids
+	const chat = await requireChatFor(message.chat, userId);
+
+	const actorId = new mongoose.Types.ObjectId(userId);
+	const existing = (message.reactions || []).find((r) => String(r.user) === String(actorId));
+	const shouldRemove = clearing || existing?.emoji === emoji;
+
+	// Remove previous reaction first, then insert only if none exists for this user (prevents duplicates on rapid clicks)
+	await Message.updateOne({ _id: message._id }, { $pull: { reactions: { user: actorId } } });
+	if (!shouldRemove) {
+		await Message.updateOne(
+			{ _id: message._id, 'reactions.user': { $ne: actorId } },
+			{ $push: { reactions: { user: actorId, emoji } } }
+		);
+	}
+
+	const updated = await Message.findById(message._id, { reactions: 1 }).lean();
+	const payload = {
+		chatId: String(chat._id),
+		messageId: String(message._id),
+		reactions: toReactionDtos(updated?.reactions),
+	};
+	emitToUser(userId, 'messageReaction', payload);
+	emitToUser(otherParticipant(chat, userId), 'messageReaction', payload);
+	return payload;
+};
+
+module.exports = { createMessage, advanceStatus, toggleReaction, isOnline };
