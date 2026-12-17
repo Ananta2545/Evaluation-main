@@ -62,7 +62,7 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 
 const reactToMessage = async ({chat, userId, messageId, emoji}) => {
 	if(!mongoose.isValidObjectId(messageId)) return null;
-	const message = await Message.findOne({_id : messageId, chat: chat._id}, {reaction: 1}).lean();
+	const message = await Message.findOne({_id : messageId, chat: chat._id}, {reactions: 1}).lean();
 	if(!message) return null
 
 	const mine = message.reactions.find((r) => String(r.user) === String(userId));

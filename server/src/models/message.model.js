@@ -1,5 +1,18 @@
 const { Schema, model } = require('mongoose');
 
+const reactionSchema = new Schema({
+	user: {
+		type: Schema.Types.ObjectId,
+		ref: 'User', 
+		required: true
+	},
+	emoji: {
+		type: String,
+		required: true
+	}
+}, {_id:false}
+)
+
 const attachmentSchema = new Schema(
 	{
 		url: { type: String, required: true },
@@ -22,24 +35,13 @@ const messageSchema = new Schema(
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
+		reactions: { type: [reactionSchema], default: [] },
 	},
 	{ timestamps: true }
 );
 
-const reactionSchema = new Schema({
-	user: {
-		type: Schema.Types.ObjectId,
-		ref: 'User', 
-		required: true
-	},
-	emoji: {
-		type: String,
-		required: true
-	}
-})
-
 messageSchema.index({ chat: 1, createdAt: -1 });
-messageSchema.index({ chat: 1, sender: 1, status: 1, reactions: {type: [reactionSchema], default: []} });
+messageSchema.index({ chat: 1, sender: 1, status: 1, });
 
 
 module.exports = model('Message', messageSchema);

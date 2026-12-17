@@ -121,7 +121,7 @@ const setupSocket = (httpServer) => {
 			try {
 				const emoji = payload.emoji ? String(payload.emoji) : null;
 				if(emoji && !REACTION_EMOJIS.includes(emoji)) return reply({ok:false, error: 'Emoji not allowed'});
-				const chat = await findChatFor(payload.chat._id);
+				const chat = await findChatFor(payload.chatId, me);
 				if(!chat) return reply({ok: false, error: 'Chat not found'});
 				const reactions = await reactToMessage({chat, userId: me, messageId: payload.messageId, emoji});
 				if(!reactions) return reply({ok: false, error: 'Message not found'});
