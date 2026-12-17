@@ -30,7 +30,7 @@ export const useChatInbox = (openChatId?: string) => {
 	});
 
 	const update = useCallback(
-		(fn: (chats: ChatSummary[]) => ChatSummary[]) => queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev) => fn(prev ?? [])),
+		(fn: (chats: ChatSummary[]) => ChatSummary[]) => queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev: ChatSummary[] | undefined) => fn(prev ?? [])),
 		[queryClient]
 	);
 
@@ -39,7 +39,7 @@ export const useChatInbox = (openChatId?: string) => {
 
 	const applyMessage = useCallback(
 		(msg: Message, mine: boolean) => {
-			const known = (queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? []).some((c) => c._id === msg.chat);
+			const known = (queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? []).some((c: ChatSummary) => c._id === msg.chat);
 			if (!known) {
 				// someone started a new chat with me
 				queryClient.invalidateQueries({ queryKey: INBOX_KEY });
@@ -109,7 +109,7 @@ export const useChatInbox = (openChatId?: string) => {
 			chats.map((c) => (c.partner?._id === userId ? { ...c, partner: c.partner ? { ...c.partner, lastSeenAt } : c.partner } : c))
 		);
 		if (openRef.current) {
-			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev) =>
+			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev: ChatSummary | undefined) =>
 				prev && prev.partner?._id === userId ? { ...prev, partner: { ...prev.partner, lastSeenAt } } : prev
 			);
 		}
@@ -123,7 +123,7 @@ export const useChatInbox = (openChatId?: string) => {
 				: c;
 		update((chats) => chats.map(patch));
 		if (openRef.current) {
-			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev) => (prev ? patch(prev) : prev));
+			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev: ChatSummary | undefined) => (prev ? patch(prev) : prev));
 		}
 	});
 

@@ -1,3 +1,5 @@
+// The installed React Query declaration omits this symbol although its runtime re-exports it.
+// @ts-expect-error QueryClient is available at runtime but missing from the package's current type export.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import ReactDOM from 'react-dom/client';

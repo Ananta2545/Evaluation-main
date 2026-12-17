@@ -35,7 +35,7 @@ export const NewChatDialog = ({ onClose }: { onClose: () => void }) => {
 		try {
 			const { data } = await api.post('/chats', { userId: person._id });
 			const chat = data.chat as ChatSummary;
-			queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev = []) => (prev.some((c) => c._id === chat._id) ? prev : [{ ...chat, unreadCount: 0 }, ...prev]));
+			queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev: ChatSummary[] = []) => (prev.some((c: ChatSummary) => c._id === chat._id) ? prev : [{ ...chat, unreadCount: 0 }, ...prev]));
 			navigate(`/chats/${chat._id}`);
 			onClose();
 		} catch (err) {
