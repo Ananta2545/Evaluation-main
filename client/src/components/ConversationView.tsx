@@ -1,6 +1,6 @@
 import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
+import { MdArrowBack, MdAttachFile, MdDelete,MdEmojiEmotions, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
@@ -20,6 +20,13 @@ import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
+const EMOJI_CATEGORIES = {
+	Smileys: ['😀', '😂', '🥰', '😍', '😊', '😉', '😭', '😎', '🥳', '😢', '😡', '🤔'],
+	Gestures: ['👍', '👎', '👏', '🙌', '🙏', '❤️', '💕', '💯', '👋', '🤝'],
+	Animals: ['🐶', '🐱', '🐼', '🦁', '🐸', '🐵', '🦋', '🐧'],
+	Food: ['🍕', '🍔', '🍟', '🍕', '🍩', '🍫', '🍎', '🍓'],
+	Activities: ['⚽', '🏏', '🎮', '🎵', '🎉', '🎂', '🚀', '⭐'],
+};
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
@@ -34,7 +41,44 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [emojiCategory, setEmojiCategory] = useState<keyof typeof EMOJI_CATEGORIES>('Smileys');
+    const emojiPickerRef = useRef<HTMLDivElement>(null);
+	const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 	const partner = chat.partner;
+	useEffect(() => {
+  if (!emojiPickerOpen) return;
+
+  const handlePointerDown = (event: PointerEvent) => {
+    if (
+      emojiPickerRef.current &&
+      !emojiPickerRef.current.contains(event.target as Node)
+    ) {
+      setEmojiPickerOpen(false);
+    }
+  };
+
+  document.addEventListener('pointerdown', handlePointerDown);
+  return () => document.removeEventListener('pointerdown', handlePointerDown);
+}, [emojiPickerOpen]);
+const insertEmoji = (emoji: string) => {
+  const input = messageInputRef.current;
+  if (!input) return;
+
+  const start = input.selectionStart ?? newMessage.length;
+  const end = input.selectionEnd ?? newMessage.length;
+
+  const next =
+    newMessage.slice(0, start) + emoji + newMessage.slice(end);
+
+  setNewMessage(next);
+  setEmojiPickerOpen(false);
+
+  requestAnimationFrame(() => {
+    input.focus();
+    const cursor = start + emoji.length;
+    input.setSelectionRange(cursor, cursor);
+  });
+};
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
@@ -398,6 +442,59 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					onPaste={handlePaste}
 					leading={
 						<>
+						<div className="relative" ref={emojiPickerRef}>
+  <button
+    type="button"
+    onClick={() => setEmojiPickerOpen((open) => !open)}
+    aria-label="Open emoji picker"
+    aria-expanded={emojiPickerOpen}
+    className="rounded-full p-2 hover:bg-gray-100 dark:hover:bg-gray-700"
+  >
+    <MdEmojiEmotions size={22} />
+  </button>
+
+  {emojiPickerOpen && (
+    <div
+      role="dialog"
+      aria-label="Emoji picker"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') setEmojiPickerOpen(false);
+      }}
+      className="absolute bottom-full left-0 z-50 mb-2 w-72 rounded-xl border bg-white p-3 shadow-xl dark:bg-gray-800"
+    >
+      <div className="mb-3 flex flex-wrap gap-2">
+        {(Object.keys(EMOJI_CATEGORIES) as Array<keyof typeof EMOJI_CATEGORIES>).map((category) => (
+          <button
+            key={category}
+            type="button"
+            onClick={() => setEmojiCategory(category)}
+            className={`rounded-md px-2 py-1 text-xs ${
+              emojiCategory === category
+                ? 'bg-blue-600 text-white'
+                : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-white'
+            }`}
+          >
+            {category}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-6 gap-2">
+        {EMOJI_CATEGORIES[emojiCategory].map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            onClick={() => insertEmoji(emoji)}
+            aria-label={`Insert ${emoji}`}
+            className="rounded-md p-1 text-xl hover:bg-gray-100 dark:hover:bg-gray-700"
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </div>
+  )}
+</div>
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
 									<Button variant='ghost' size='icon' type='button' aria-label='Attach a file' title='Attach a file' className={composerIconClass}>
