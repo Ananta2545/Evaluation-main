@@ -53,14 +53,18 @@ const setupSocket = (httpServer) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
 				const content = String(payload.message ?? '').trim();
-				if (!content) return reply({ ok: false, error: 'Message is empty' });
-				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
+				if (payload._id !== undefined && (typeof payload._id !== 'string' || !/^[a-f0-9]{24}$/i.test(payload._id))) {
+					return reply({ ok: false, retryable: false, error: 'Invalid message id' });
+				}
+				if (!content) return reply({ ok: false, retryable: false, error: 'Message is empty' });
+				if (content.length > MAX_LENGTH) return reply({ ok: false, retryable: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
 				const chat = await findChatFor(payload.chatId, me);
-				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				if (!chat) return reply({ ok: false, retryable: false, error: 'Chat not found' });
 				// The receiver comes from the chat, never from the client
 				await createMessage({ chat, senderId: me, id: payload._id, content });
 				reply({ ok: true });
 			} catch (err) {
+				if (err.code === 'MESSAGE_CONFLICT') return reply({ ok: false, retryable: false, error: 'Message id already used' });
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
 			}

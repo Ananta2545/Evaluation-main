@@ -17,14 +17,23 @@ const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 const createMessage = async ({ chat, senderId, id, content = '', attachments = [] }) => {
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
 
-	let message = await Message.findById(_id);
-	if (message) {
-		// A retry of a message that was already saved: nothing new to store, tell the sender again
-		if (String(message.sender) !== String(senderId)) throw new Error('Message id already used');
-	} else {
+	let message;
+	try {
 		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
-		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
+	} catch (err) {
+		if (err.code !== 11000) throw err;
+		// A second tab can race the first insert. Only acknowledge an identical text retry.
+		const saved = await Message.findOne({ _id, sender: senderId, chat: chat._id });
+		if (!saved || saved.content !== content || saved.attachments.length || attachments.length) {
+			const conflict = new Error('Message ID conflict');
+			conflict.code = 'MESSAGE_CONFLICT';
+			throw conflict;
+		}
+		const dto = toMessageDto(saved);
+		emitToUser(senderId, 'messageSent', dto);
+		return { message: saved, dto };
 	}
+	await Chat.updateOne({ _id: chat._id }, { $max: { lastActivityAt: message.createdAt } });
 
 	const dto = toMessageDto(message);
 	const receiverId = otherParticipant(chat, senderId);

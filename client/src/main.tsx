@@ -21,3 +21,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 		</QueryClientProvider>
 	</React.StrictMode>
 );
+
+if ('serviceWorker' in navigator) {
+	void navigator.serviceWorker.register('/outbox-offline.js').catch(() => {
+		console.warn('Offline navigation is unavailable');
+	});
+}
