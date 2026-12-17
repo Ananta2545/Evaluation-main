@@ -136,3 +136,49 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+test('editing a message updates text, marks editedAt, notifies both users live, and updates chat preview', async () => {
+	const Message = require('../src/models/message.model');
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const id = '65f0000000000000000000aa';
+
+	const received = t.waitFor(b, 'newMessageReceived');
+	await new Promise((r) => a.emit('newMessage', { chatId, message: 'original text', _id: id }, r));
+	await received;
+
+	// Editing with unchanged text does not mark the message as edited
+	const same = await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '  original text  ' } });
+	assert.equal(same.status, 200);
+	assert.equal(same.body.message.editedAt, null);
+
+	// Valid edit reaches both sender and receiver live
+	const senderEdited = t.waitFor(a, 'messageEdited');
+	const receiverEdited = t.waitFor(b, 'messageEdited');
+	const res = await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '  updated text  ' } });
+	assert.equal(res.status, 200);
+	assert.equal(res.body.message.content, 'updated text');
+	assert.ok(res.body.message.editedAt);
+
+	const [sEvent, rEvent] = await Promise.all([senderEdited, receiverEdited]);
+	assert.equal(sEvent._id, id);
+	assert.equal(sEvent.content, 'updated text');
+	assert.equal(rEvent._id, id);
+	assert.equal(rEvent.content, 'updated text');
+	assert.ok(rEvent.editedAt);
+
+	// Chat list preview reflects the edited last message
+	const list = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(list[0].lastMessage._id, id);
+	assert.equal(list[0].lastMessage.content, 'updated text');
+
+	// Non-sender participant, outsider, empty, and over-long edits are rejected
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: bob.token, body: { content: 'hijack' } })).status, 403);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: cat.token, body: { content: 'intruder' } })).status, 404);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '   ' } })).status, 400);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'x'.repeat(4001) } })).status, 400);
+	assert.equal((await t.api('PATCH', '/messages/not-an-id', { token: ann.token, body: { content: 'nope' } })).status, 400);
+
+	// Messages older than 15 minutes cannot be edited
+	await Message.collection.updateOne({ _id: new (require('mongoose').Types.ObjectId)(id) }, { $set: { createdAt: new Date(Date.now() - 16 * 60 * 1000) } });
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'too late' } })).status, 403);
+});
