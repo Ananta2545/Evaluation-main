@@ -39,6 +39,7 @@ export const useChatInbox = (openChatId?: string) => {
 
 	const applyMessage = useCallback(
 		(msg: Message, mine: boolean) => {
+			const system = msg.type === 'system'; // notices about the chat are never "unread"
 			const known = (queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? []).some((c) => c._id === msg.chat);
 			if (!known) {
 				// someone started a new chat with me
@@ -54,8 +55,8 @@ export const useChatInbox = (openChatId?: string) => {
 							: {
 									...c,
 									lastActivityAt: msg.createdAt,
-									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
-									unreadCount: mine || looking ? c.unreadCount : (c.unreadCount || 0) + 1,
+									lastMessage: { _id: msg._id, type: msg.type, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
+									unreadCount: mine || looking || system ? c.unreadCount : (c.unreadCount || 0) + 1,
 								}
 					)
 					.sort(byLatest)
@@ -68,8 +69,21 @@ export const useChatInbox = (openChatId?: string) => {
 
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
 		applyMessage(msg, false);
+		if (msg.type === 'system') return; // nothing to acknowledge
 		const looking = openRef.current === msg.chat && isVisible();
 		socket?.emit(looking ? 'messages_read' : 'message_delivered', { chatId: msg.chat, messageIds: [msg._id] });
+	});
+
+	// a group changed (name, members, admins): keep what the list knows about the chat that the event does not carry
+	useSocketEvent<ChatSummary>('chatUpdated', (chat) => {
+		update((chats) => chats.map((c) => (c._id === chat._id ? { ...c, ...chat } : c)));
+		queryClient.setQueryData(['chat', chat._id], (prev: ChatSummary | undefined) => (prev ? { ...prev, ...chat } : prev));
+	});
+
+	// I was removed from a group (or left it on another device)
+	useSocketEvent<{ chatId: string }>('removedFromChat', ({ chatId }) => {
+		update((chats) => chats.filter((c) => c._id !== chatId));
+		queryClient.removeQueries({ queryKey: ['chat', chatId] });
 	});
 
 	// ticks of my last message in a chat changed
