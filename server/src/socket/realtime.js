@@ -12,6 +12,9 @@ const emitToUser = (userId, event, payload) => {
 	if (io) io.to(userRoom(userId)).emit(event, payload);
 };
 
-const isOnline = (userId) => (io?.sockets.adapter.rooms.get(userRoom(userId))?.size || 0) > 0;
+/** How many apps (sockets) of this person are connected to this server */
+const openAppsOf = (userId) => io?.sockets.adapter.rooms.get(userRoom(userId))?.size || 0;
 
-module.exports = { setIO, userRoom, emitToUser, isOnline };
+const isOnline = (userId) => openAppsOf(userId) > 0;
+
+module.exports = { setIO, userRoom, emitToUser, isOnline, openAppsOf };

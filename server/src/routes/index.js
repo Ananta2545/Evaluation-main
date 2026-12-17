@@ -9,6 +9,15 @@ const messages = require('../controllers/message.controller');
 
 const router = express.Router();
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 50, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many attempts, try again later' } });
+// Per person, like the socket limits; it runs before multer, so a refused upload never writes a file to disk
+const uploadLimiter = rateLimit({
+	windowMs: 60 * 1000,
+	limit: 20,
+	keyGenerator: (req) => String(req.user._id),
+	standardHeaders: true,
+	legacyHeaders: false,
+	message: { success: false, message: 'Too many files sent. Try again in a minute.' },
+});
 
 router.get('/health', (_req, res) => res.json({ ok: true }));
 
@@ -24,6 +33,6 @@ router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
-router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);
+router.post('/messages/attachments', isLoggedIn, uploadLimiter, attachmentUpload, messages.sendAttachments);
 
 module.exports = router;

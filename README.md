@@ -15,7 +15,7 @@ Pick one from [docs/ASSIGNMENTS.md](docs/ASSIGNMENTS.md) and build it fully: ser
 - **Typing…** indicator, **online** status
 - Attachments (photo, video, document: pick, or paste an image) and **voice notes** (record, pause, preview, play with speed control)
 - Clickable links, day separators, grouped bubbles, mobile layout (list or chat, with a back button)
-- Server: ownership checks on every chat and message, rate-limited login, safe uploads, integration tests
+- Server: ownership checks on every chat and message, rate-limited login, per-person limits and a spam guard on socket events, safe uploads, integration tests
 
 ## Run it
 
@@ -44,6 +44,7 @@ npm run dev            # server on :5050, web app on :5173
 | `npm test` | server integration tests (they start their own in-memory MongoDB) |
 | `npm run typecheck` | TypeScript check of the web app |
 | `npm run build` | production build of the web app |
+| `npm run flood -w server` | floods the running demo server to show the rate limits (see [ARCHITECTURE](docs/ARCHITECTURE.md#limits-and-abuse-protection)) |
 
 ## How it is organised
 

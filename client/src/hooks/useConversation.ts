@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, SendAck } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -111,9 +111,20 @@ export const useConversation = (chatId: string) => {
 	const emitText = useCallback(
 		(id: string, text: string) => {
 			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
-				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
-			});
+			const attempt = (retryWhenLimited: boolean) =>
+				socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: SendAck) => {
+					if (!err && res?.ok) return;
+					// Sent a little too fast: the message stays "sending" and goes again once the server allows it.
+					// Same id, so it can never be stored twice
+					if (retryWhenLimited && res?.code === 'RATE_LIMITED' && res.retryAfterMs) {
+						setTimeout(() => attempt(false), res.retryAfterMs);
+						return;
+					}
+					setStatus(id, 'failed', ['sending']);
+					// one toast at a time, even when several messages fail together
+					if (res?.error) toast.error(res.error, { id: 'send-error' });
+				});
+			attempt(true);
 		},
 		[socket, chatId, setStatus]
 	);

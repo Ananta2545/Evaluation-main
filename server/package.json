@@ -8,6 +8,7 @@
     "start": "node src/index.js",
     "seed": "node scripts/seed.js",
     "dev:memory": "node scripts/dev-memory.js",
+    "flood": "node scripts/flood.js",
     "test": "node --test"
   },
   "dependencies": {
