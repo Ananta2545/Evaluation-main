@@ -29,6 +29,18 @@ export interface Message {
 	createdAt: string;
 }
 
+/** Why the server refused an event (docs/ARCHITECTURE.md, "Limits and abuse protection") */
+export type RefusalCode = 'EMPTY' | 'TOO_LONG' | 'NOT_FOUND' | 'RATE_LIMITED' | 'DUPLICATE' | 'MUTED' | 'SERVER_ERROR';
+
+/** The server's answer (ack) to `newMessage`. `error` is a sentence that can be shown as is */
+export interface SendAck {
+	ok: boolean;
+	code?: RefusalCode;
+	error?: string;
+	/** when it is worth trying again */
+	retryAfterMs?: number;
+}
+
 export interface Partner extends User {
 	online?: boolean;
 }

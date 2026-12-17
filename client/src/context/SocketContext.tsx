@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { io, type Socket } from 'socket.io-client';
+import { toast } from 'sonner';
 import { SERVER_URL } from '~/lib/api';
 import { useAuth } from './AuthContext';
 
@@ -23,6 +24,10 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
 		const s = io(SERVER_URL || undefined, { auth: { token }, transports: ['websocket', 'polling'] });
 		s.on('connect', () => setConnected(true));
 		s.on('disconnect', () => setConnected(false));
+		// The server refuses more than a few open apps per person (see docs/ARCHITECTURE.md); it does not retry by itself
+		s.on('connect_error', (err: Error) => {
+			if (err.message === 'too_many_connections') toast.error('This account is open in too many tabs. Close one and reload this page.', { id: 'too-many-tabs' });
+		});
 		s.on('onlineUsers', (ids: string[]) => setOnlineUsers(new Set(ids)));
 		s.on('isOnline', ({ userId, online }: { userId: string; online: boolean }) =>
 			setOnlineUsers((prev) => {
