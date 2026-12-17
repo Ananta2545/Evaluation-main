@@ -36,7 +36,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	// opened from the starred list: the back arrow returns there
 	const backTo = useMatch('/starred/*') ? '/starred' : '/chats';
 	const [forwarding, setForwarding] = useState<Message | null>(null);
-	const [highlight, setHighlight] = useState<string | null>(null);
+	// the message to scroll to once it is on screen (after a jump from the starred list)
+	const [scrollTarget, setScrollTarget] = useState<string | null>(null);
 	const [searchParams, setSearchParams] = useSearchParams();
 	const jumpId = searchParams.get('m');
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -73,7 +74,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			.catch(() => null)
 			.then((found) => {
 				if (cancelled) return;
-				if (found) setHighlight(jumpId);
+				if (found) setScrollTarget(jumpId);
 				else if (found === false) toast.info('Could not find that message');
 				setSearchParams(
 					(p) => {
@@ -89,11 +90,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	}, [loading, jumpId]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	useEffect(() => {
-		if (!highlight) return;
-		bottomRef.current?.querySelector(`[data-message-id="${highlight}"]`)?.scrollIntoView({ block: 'center' });
-		const t = setTimeout(() => setHighlight(null), 2000);
-		return () => clearTimeout(t);
-	}, [highlight]);
+		if (!scrollTarget) return;
+		bottomRef.current?.querySelector(`[data-message-id="${scrollTarget}"]`)?.scrollIntoView({ block: 'center' });
+		setScrollTarget(null);
+	}, [scrollTarget]);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -341,7 +341,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 									<div
 										className={`group relative max-w-[85%] rounded-xl border py-3 pl-4 pr-8 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${highlight === msg._id ? 'ring-2 ring-[#641368]' : ''}`}
+										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
