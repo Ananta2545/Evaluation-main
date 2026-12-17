@@ -2,6 +2,18 @@ const { Schema, model } = require('mongoose');
 
 const MAX_GROUP_MEMBERS = 50;
 
+// The chat's message key for one epoch, wrapped (encrypted) for one member. The server cannot open it.
+const wrappedKeySchema = new Schema(
+	{
+		user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+		epoch: { type: Number, required: true },
+		wrappedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+		iv: { type: String, required: true },
+		wrapped: { type: String, required: true },
+	},
+	{ _id: false }
+);
+
 // A conversation: either one-to-one, or a group.
 //  - one-to-one: exactly two participants. `pairKey` ("<smallerId>:<largerId>") makes a pair of people have exactly one
 //    chat, even if both press "new chat" at the same moment.
@@ -23,6 +35,11 @@ const chatSchema = new Schema(
 		admins: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: undefined },
 		createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
 		pairKey: { type: String, unique: true, sparse: true },
+		// End-to-end encryption: messages are encrypted with a key per "epoch". A new epoch (new key) starts when the chat is
+		// first used and whenever people join or leave (`needsRotation`: nobody may send until a member has made the new key).
+		keyEpoch: { type: Number, default: 0 },
+		needsRotation: { type: Boolean, default: false },
+		keys: { type: [wrappedKeySchema], default: [], select: false },
 		// Bumped on every new message: the chat list is sorted by it
 		lastActivityAt: { type: Date, default: Date.now },
 	},

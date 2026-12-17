@@ -8,6 +8,15 @@ const userSchema = new Schema(
 		avatarUrl: { type: String, default: '' },
 		about: { type: String, default: 'Hey there! I am using Vedaz Chat.', maxlength: 140 },
 		lastSeenAt: { type: Date, default: null },
+		// End-to-end encryption (see docs/E2EE.md). The server only ever holds the PUBLIC key, and a backup of the private key
+		// that the browser encrypted with a recovery passphrase the server never sees.
+		publicKey: { type: String, default: null },
+		keyBackup: {
+			type: new Schema({ v: Number, salt: String, iterations: Number, iv: String, ct: String }, { _id: false }),
+			default: null,
+			select: false,
+		},
+		keyUpdatedAt: { type: Date, default: null },
 	},
 	{ timestamps: true }
 );

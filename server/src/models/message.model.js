@@ -12,11 +12,16 @@ const attachmentSchema = new Schema(
 	{ _id: false }
 );
 
+// An encrypted text: AES-GCM under the chat's key of that epoch. The server stores it and cannot read it.
+const encSchema = new Schema({ epoch: { type: Number, required: true }, iv: { type: String, required: true }, ct: { type: String, required: true } }, { _id: false });
+
 const messageSchema = new Schema(
 	{
 		chat: { type: Schema.Types.ObjectId, ref: 'Chat', required: true },
 		sender: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+		// Text messages are always empty here: their text is in `enc`. Only system notices (written by the server) use `content`.
 		content: { type: String, trim: true, maxlength: 4000, default: '' },
+		enc: { type: encSchema, default: undefined },
 		attachments: { type: [attachmentSchema], default: [] },
 		// Extension point: new kinds of message (reply, ...) get a new type.
 		// `system` is a notice written by the server about the chat itself ("Ann added Bob"); it has no ticks.

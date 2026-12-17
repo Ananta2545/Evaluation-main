@@ -9,7 +9,7 @@ const MEMBER_FIELDS = 'name avatarUrl about lastSeenAt';
  *  - group: `name`, `members`, `admins` (ids) and `createdBy`; `partner` is null
  */
 const toChatDto = (chat, viewerId, extra = {}) => {
-	const base = { _id: String(chat._id), isGroup: !!chat.isGroup, lastActivityAt: chat.lastActivityAt, createdAt: chat.createdAt, ...extra };
+	const base = { _id: String(chat._id), isGroup: !!chat.isGroup, lastActivityAt: chat.lastActivityAt, createdAt: chat.createdAt, keyEpoch: chat.keyEpoch || 0, needsRotation: !!chat.needsRotation, ...extra };
 	if (chat.isGroup) {
 		return {
 			...base,
