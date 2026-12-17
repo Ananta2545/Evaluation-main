@@ -1,10 +1,14 @@
+
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { requireChatFor } = require('../utils/chatAccess');
+const { requireChatFor, isId } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { emitToUser } = require('../socket/realtime');
+
+const { REACTION_EMOJIS } = Message;
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -40,6 +44,7 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.body.chatId, req.user._id);
 	const files = req.files || [];
 	if (!files.length) throw new HttpError(400, 'Please choose at least one file');
+
 	const attachments = files.map((f) => ({
 		url: `/uploads/${f.filename}`,
 		name: f.originalname,
@@ -47,6 +52,7 @@ const sendAttachments = asyncHandler(async (req, res) => {
 		mimetype: f.mimetype,
 		size: f.size,
 	}));
+
 	const { dto } = await createMessage({
 		chat,
 		senderId: req.user._id,
@@ -54,7 +60,98 @@ const sendAttachments = asyncHandler(async (req, res) => {
 		content: String(req.body.content || '').trim().slice(0, 4000),
 		attachments,
 	});
+
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:chatId/:messageId/reaction
+// Add, change or remove the authenticated user's reaction.
+const updateReaction = asyncHandler(async (req, res) => {
+	const chat = await requireChatFor(req.params.chatId, req.user._id);
+	const { messageId } = req.params;
+	const emoji = req.body?.emoji;
+	const userId = req.user._id;
+
+	if (!isId(messageId)) {
+		throw new HttpError(400, 'Invalid message ID');
+	}
+
+	if (emoji !== null && !REACTION_EMOJIS.includes(emoji)) {
+		throw new HttpError(400, 'Invalid reaction emoji');
+	}
+
+	// Remove the user's previous reaction while preserving other users' reactions.
+	const remaining = {
+		$filter: {
+			input: { $ifNull: ['$reactions', []] },
+			as: 'reaction',
+			cond: {
+				$ne: [
+					{ $toString: '$$reaction.user' },
+					String(userId),
+				],
+			},
+		},
+	};
+
+	// Update atomically so concurrent requests cannot create duplicate reactions.
+	const message = await Message.findOneAndUpdate(
+		{
+			_id: messageId,
+			chat: chat._id,
+		},
+		[
+			{
+				$set: {
+					reactions: emoji === null
+						? remaining
+						: {
+							$concatArrays: [
+								remaining,
+								[
+									{
+										user: { $toObjectId: String(userId) },
+										emoji,
+									},
+								],
+							],
+						},
+				},
+			},
+		],
+		{ new: true }
+	);
+
+	if (!message) {
+		throw new HttpError(404, 'Message not found');
+	}
+
+	const dto = toMessageDto(message);
+
+	const payload = {
+		chatId: String(chat._id),
+		messageId: String(message._id),
+		reactions: dto.reactions,
+	};
+
+	// Broadcast the updated reactions to both chat participants.
+	for (const participant of chat.participants) {
+		emitToUser(
+			String(participant),
+			'messageReactionUpdated',
+			payload
+		);
+	}
+
+	res.json({
+		success: true,
+		...payload,
+	});
+});
+
+module.exports = {
+	listMessages,
+	markChatRead,
+	sendAttachments,
+	updateReaction,
+};
