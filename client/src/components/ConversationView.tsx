@@ -17,6 +17,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { MessageReactions } from '~/components/MessageReactions';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -284,9 +285,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm outline-none lg:max-w-2xl ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										tabIndex={-1}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -324,6 +325,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
+										<MessageReactions reactions={msg.reactions ?? []} me={user?._id ?? ''} own={isUserMessage} onReact={(emoji) => react(msg._id, emoji)} />
 									</div>
 								</div>
 							);

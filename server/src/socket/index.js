@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, REACTION_EMOJIS, reactToMessage } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -115,6 +115,22 @@ const setupSocket = (httpServer) => {
 				console.error('[socket] connect setup failed:', err.message);
 			}
 		})();
+
+		socket.on('reactToMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const emoji = payload.emoji ? String(payload.emoji) : null;
+				if(emoji && !REACTION_EMOJIS.includes(emoji)) return reply({ok:false, error: 'Emoji not allowed'});
+				const chat = await findChatFor(payload.chatId, me);
+				if(!chat) return reply({ok: false, error: 'Chat not found'});
+				const reactions = await reactToMessage({chat, userId: me, messageId: payload.messageId, emoji});
+				if(!reactions) return reply({ok: false, error: 'Message not found'});
+				reply({ok: true});
+			} catch (error) {
+				console.error('[socket] reactToMessage failed', error.message);
+				reply({ok: false, error: 'Could not save the reaction'});
+			}
+		});
 	});
 
 	return io;

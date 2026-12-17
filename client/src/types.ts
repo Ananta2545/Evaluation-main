@@ -27,6 +27,7 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	reactions?: Reaction[];
 }
 
 export interface Partner extends User {
@@ -48,4 +49,9 @@ export interface ChatSummary {
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
+}
+
+export interface Reaction {
+	user: string;
+	emoji: string;
 }
