@@ -3,7 +3,7 @@ import { Loader2, Search } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogTitle } from '~/components/ui/dialog';
-import { INBOX_KEY } from '~/hooks/useChatInbox';
+import { INBOX_KEY, fetchChats } from '~/hooks/useChatInbox';
 import { api, errorMessage, fileUrl } from '~/lib/api';
 import type { ChatSummary, ForwardTarget, Message } from '~/types';
 import { MAX_FORWARD_TARGETS, makeMessageId } from '~/utils/messages';
@@ -11,7 +11,7 @@ import { MAX_FORWARD_TARGETS, makeMessageId } from '~/utils/messages';
 /** Pick up to 5 of my chats and send each of them a copy of the message, marked "Forwarded" */
 export const ForwardDialog = ({ message, onClose }: { message: Message; onClose: () => void }) => {
 	// the chat list that ChatsPage loads and keeps live; this only reads it and never fetches
-	const { data: chats } = useQuery<ChatSummary[]>({ queryKey: INBOX_KEY, enabled: false });
+	const { data: chats } = useQuery<ChatSummary[]>({ queryKey: INBOX_KEY, queryFn: fetchChats, enabled: false });
 	const [search, setSearch] = useState('');
 	const [selected, setSelected] = useState<string[]>([]);
 	const [sending, setSending] = useState(false);

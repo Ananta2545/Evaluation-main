@@ -80,7 +80,8 @@ export const useConversation = (chatId: string) => {
 				return page;
 			})
 			.catch((err) => {
-				toast.error(errorMessage(err, 'Could not load older messages'));
+				// one toast, however many scrolls retry while the server is unreachable
+				toast.error(errorMessage(err, 'Could not load older messages'), { id: 'load-older' });
 				throw err;
 			})
 			.finally(() => {
