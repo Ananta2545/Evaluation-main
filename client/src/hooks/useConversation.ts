@@ -2,13 +2,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, ReplyPreview } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
 
-type Pending = { text: string };
+type Pending = { text: string; replyTo?: Message };
+
+/** The quoted preview for a reply I am sending, built from the original already on screen */
+export const previewOfMessage = (m: Message): ReplyPreview => ({
+	_id: m._id,
+	sender: m.sender,
+	content: m.content.slice(0, 200),
+	hasAttachments: !!m.attachments?.length,
+	attachmentKind: m.attachments?.[0]?.kind,
+	attachmentName: m.attachments?.[0]?.name,
+	deleted: false,
+});
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
@@ -109,9 +120,9 @@ export const useConversation = (chatId: string) => {
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
 	const emitText = useCallback(
-		(id: string, text: string) => {
+		(id: string, text: string, replyToId?: string) => {
 			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
+			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id, replyTo: replyToId }, (err: Error | null, res?: { ok: boolean }) => {
 				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
 			});
 		},
@@ -122,12 +133,13 @@ export const useConversation = (chatId: string) => {
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
 	const sendFiles = useCallback(
-		async (files: File[] | Blob, type: string) => {
+		async (files: File[] | Blob, type: string, replyTo?: Message | null) => {
 			const list = Array.isArray(files) ? files : [files];
 			if (!list.length) return;
 			if (Array.isArray(files) && files.length > 5) return toast.info(`You can only send up to 5 ${type} at a time.`);
 			const form = new FormData();
 			form.append('chatId', chatId);
+			if (replyTo) form.append('replyTo', replyTo._id);
 			if (Array.isArray(files)) files.forEach((f) => form.append('files', f));
 			else {
 				// A voice note: named after the format the browser recorded, so it plays everywhere
@@ -151,13 +163,14 @@ export const useConversation = (chatId: string) => {
 	);
 
 	const send = useCallback(
-		(text: string) => {
+		(text: string, replyTo?: Message | null) => {
 			const content = text.trim();
 			if (!content) return;
 			const id = makeMessageId();
-			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
-			pending.current.set(id, { text: content });
-			emitText(id, content);
+			const optimistic: Message = { _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString(), replyTo: replyTo ? previewOfMessage(replyTo) : null };
+			setMessages((prev) => mergeMessages(prev, [optimistic]));
+			pending.current.set(id, { text: content, replyTo: replyTo ?? undefined });
+			emitText(id, content, replyTo?._id);
 			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
 		},
@@ -169,7 +182,7 @@ export const useConversation = (chatId: string) => {
 			const p = pending.current.get(id);
 			if (!p) return;
 			setStatus(id, 'sending');
-			emitText(id, p.text);
+			emitText(id, p.text, p.replyTo?._id);
 		},
 		[setStatus, emitText]
 	);

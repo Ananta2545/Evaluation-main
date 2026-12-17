@@ -1,6 +1,6 @@
 import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
+import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdReply, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
@@ -14,12 +14,20 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message, ReplyPreview } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
+
+/** One line describing a quoted original: its text, or what kind of attachment it was */
+const quoteLabel = (q: ReplyPreview) => {
+	if (q.deleted) return 'Message deleted';
+	if (q.content) return q.content;
+	if (q.hasAttachments) return `📎 ${q.attachmentName || ({ image: 'Photo', video: 'Video', audio: 'Voice message', file: 'Document' } as const)[q.attachmentKind || 'file']}`;
+	return '';
+};
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
@@ -35,6 +43,29 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
+	const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+	const [highlightedId, setHighlightedId] = useState<string | null>(null);
+	const highlightTimer = useRef<ReturnType<typeof setTimeout>>();
+	useEffect(() => setReplyingTo(null), [chat._id]);
+	useEffect(() => () => clearTimeout(highlightTimer.current), []);
+
+	const startReply = (msg: Message) => {
+		setReplyingTo(msg);
+		messageInputRef.current?.focus();
+	};
+
+	// Tapping a quote jumps to the original and flashes it, so it is easy to spot in a long chat
+	const scrollToOriginal = (id: string) => {
+		const el = document.getElementById(`message-${id}`);
+		if (!el) return toast.info('That message is further up and not loaded yet');
+		stickToBottom.current = false;
+		el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		setHighlightedId(id);
+		clearTimeout(highlightTimer.current);
+		highlightTimer.current = setTimeout(() => setHighlightedId(null), 1600);
+	};
+
+	const quoteSenderName = (q: ReplyPreview) => (q.deleted ? 'Message deleted' : q.sender === user?._id ? 'You' : partner?.name || 'Deleted user');
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
@@ -86,7 +117,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				if (blob.size === 0) return;
 				if (sendWhenStoppedRef.current) {
 					sendWhenStoppedRef.current = false;
-					sendFiles(blob, 'audio');
+					sendFiles(blob, 'audio', replyingTo); setReplyingTo(null);
 					return;
 				}
 				setAudioBlob(blob);
@@ -156,7 +187,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const sendAudioMessage = () => {
 		if (!audioBlob) return;
 		onClose();
-		sendFiles(audioBlob, 'audio');
+		sendFiles(audioBlob, 'audio', replyingTo);
+		setReplyingTo(null);
 		setAudioUrl(null);
 	};
 
@@ -169,7 +201,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
 		const files = e.target?.files ? Array.from(e.target.files) : [];
 		e.target.value = '';
-		sendFiles(files, key);
+		if (!files.length) return;
+		sendFiles(files, key, replyingTo);
+		setReplyingTo(null);
 	};
 
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -201,18 +235,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const images = files.filter((f) => f.type.startsWith('image/'));
 		const videos = files.filter((f) => f.type.startsWith('video/'));
 		const others = files.filter((f) => !f.type.startsWith('image/') && !f.type.startsWith('video/'));
-		if (images.length) sendFiles(images, 'Images');
-		if (videos.length) sendFiles(videos, 'Videos');
-		if (others.length) sendFiles(others, 'Files');
+		if (images.length) sendFiles(images, 'Images', replyingTo);
+		if (videos.length) sendFiles(videos, 'Videos', replyingTo);
+		if (others.length) sendFiles(others, 'Files', replyingTo);
 	};
 
 	const handleEnterSend = () => {
 		sendStagedFiles();
 		if (newMessage.trim()) {
-			send(newMessage);
+			send(newMessage, replyingTo);
 			setNewMessage('');
 			messageInputRef.current?.focus();
 		}
+		setReplyingTo(null);
 	};
 
 	return (
@@ -282,11 +317,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`group flex items-center gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									<button
+										type='button'
+										aria-label='Reply to this message'
+										title='Reply'
+										onClick={() => startReply(msg)}
+										className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-white text-gray-500 shadow-sm transition hover:text-purple-700 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 ${isUserMessage ? 'order-first' : 'order-last'}`}
+									>
+										<MdReply size={17} />
+									</button>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										id={`message-${msg._id}`}
+										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm transition-shadow lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${highlightedId === msg._id ? 'ring-2 ring-purple-500 ring-offset-2' : ''}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -301,6 +346,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
 												</svg>
 											))}
+										{msg.replyTo && (
+											<button
+												type='button'
+												onClick={() => scrollToOriginal(msg.replyTo!._id)}
+												className='mb-2 block w-full rounded-lg border-l-4 border-purple-500 bg-black/[0.04] px-2.5 py-1.5 text-left'
+												aria-label='Jump to the original message'
+											>
+												<span className='block truncate text-xs font-semibold text-purple-700'>{quoteSenderName(msg.replyTo)}</span>
+												<span className='line-clamp-2 block text-xs text-gray-600 [overflow-wrap:anywhere]'>{quoteLabel(msg.replyTo)}</span>
+											</button>
+										)}
 										{msg.attachments?.map((attachment, index) => (
 											<div className='mb-2 max-w-[100%]' key={index}>
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
@@ -369,6 +425,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				<input type='file' multiple accept='image/png, image/jpeg, image/jpg, image/gif' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Images')} ref={imageRef} />
 				<input type='file' multiple accept='.pdf,.doc,.docx' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Files')} ref={fileRef} />
 				<input type='file' multiple accept='video/*' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Videos')} ref={videoRef} />
+				{replyingTo && (
+					<div className='mb-2 flex items-start gap-2 rounded-lg border-l-4 border-purple-500 bg-purple-50 px-3 py-2'>
+						<div className='min-w-0 flex-1'>
+							<p className='truncate text-xs font-semibold text-purple-700'>Replying to {replyingTo.sender === user?._id ? 'yourself' : partner?.name || 'Deleted user'}</p>
+							<p className='line-clamp-2 text-xs text-gray-600 [overflow-wrap:anywhere]'>{replyingTo.content || (replyingTo.attachments?.length ? `📎 ${replyingTo.attachments[0].name || 'Attachment'}` : '')}</p>
+						</div>
+						<button type='button' aria-label='Cancel reply' title='Cancel reply' onClick={() => setReplyingTo(null)} className='flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-gray-500 hover:bg-purple-100 hover:text-gray-800'>
+							×
+						</button>
+					</div>
+				)}
 				{stagedFiles.length > 0 && (
 					<div className='mb-2 flex gap-2 overflow-x-auto px-1 pb-1'>
 						{stagedFiles.map(({ id, file, preview }) => (
