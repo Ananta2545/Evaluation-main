@@ -111,9 +111,15 @@ export const useConversation = (chatId: string) => {
 	const emitText = useCallback(
 		(id: string, text: string) => {
 			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
-				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
-			});
+			socket.timeout(SEND_TIMEOUT_MS).emit(
+				'newMessage',
+				{ chatId, message: text, _id: id },
+				(err: Error | null, res?: { ok: boolean; error?: string; retryAfterMs?: number }) => {
+					if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
+					// Fixed toast id prevents stacked warnings when a burst of messages fails together
+					if (res?.retryAfterMs) toast.warning(res.error || 'You are sending messages too fast. Please wait a moment.', { id: 'rate-limited' });
+				}
+			);
 		},
 		[socket, chatId, setStatus]
 	);
