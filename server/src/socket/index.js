@@ -6,8 +6,16 @@ const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { createSocketLimiter } = require('./rateLimit');
 
 const MAX_LENGTH = 4000;
+const SWEEP_EVERY_MS = 60 * 1000;
+
+const seconds = (ms) => Math.max(1, Math.ceil(ms / 1000));
+const limitMessage = ({ reason, retryAfterMs }) =>
+	reason === 'rate'
+		? `You are sending messages too fast. Try again in ${seconds(retryAfterMs)} s.`
+		: `Too many messages. Sending is paused for ${seconds(retryAfterMs)} s.`;
 
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
@@ -16,7 +24,7 @@ const partnerIdsOf = async (userId) => {
 
 /**
  * Socket events (client -> server)
- *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *   newMessage { chatId, message, _id }     send a text message; ack { ok, error?, retryAfterMs? } (`retryAfterMs` set when rate limited)
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
@@ -26,7 +34,7 @@ const partnerIdsOf = async (userId) => {
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
-const setupSocket = (httpServer) => {
+const setupSocket = (httpServer, { limits = env.socketLimits } = {}) => {
 	const io = new Server(httpServer, {
 		cors: { origin: env.clientOrigins, credentials: true },
 		// A frozen app is dropped after at most ~25 s, so events stop going to dead sockets
@@ -34,6 +42,12 @@ const setupSocket = (httpServer) => {
 		pingTimeout: 10000,
 	});
 	setIO(io);
+
+	// Limits live in this process's memory across a user's sockets; unref() keeps the timer from holding the process or tests open
+	const limiter = createSocketLimiter(limits);
+	const sweeper = setInterval(limiter.sweep, SWEEP_EVERY_MS);
+	sweeper.unref();
+	httpServer.on('close', () => clearInterval(sweeper));
 
 	io.use((socket, next) => {
 		try {
@@ -53,6 +67,9 @@ const setupSocket = (httpServer) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
 				const content = String(payload.message ?? '').trim();
+				// Checked before any DB work so a flood is cheap to refuse
+				const verdict = limiter.message(me, content);
+				if (!verdict.allowed) return reply({ ok: false, error: limitMessage(verdict), retryAfterMs: verdict.retryAfterMs });
 				if (!content) return reply({ ok: false, error: 'Message is empty' });
 				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
 				const chat = await findChatFor(payload.chatId, me);
@@ -79,6 +96,7 @@ const setupSocket = (httpServer) => {
 		socket.on('messages_read', statusHandler('read'));
 
 		const typingHandler = (event) => async ({ chatId } = {}) => {
+			if (!limiter.typing(me)) return; // dropped silently: typing is best effort
 			try {
 				const chat = await findChatFor(chatId, me);
 				if (chat) emitToUser(otherParticipant(chat, me), event, { chatId: String(chat._id), senderId: me });
