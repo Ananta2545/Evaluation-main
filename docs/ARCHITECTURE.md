@@ -22,7 +22,8 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), forwarded |
+| Star | user, message, chat, createdAt. Unique per user + message. Private: only its owner ever sees it |
 
 ## Sending a message
 
@@ -67,6 +68,7 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `message_starred` | `{ messageId, chatId, starred }` | my own apps (so a star made in one tab shows in the others) |
 
 ## REST API
 
@@ -77,11 +79,23 @@ Server → client
 | `GET /chats` | my chats with `lastMessage` and `unreadCount` |
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |
-| `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
+| `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore`. Each message has `starred` (mine only) |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `PUT` / `DELETE /messages/:messageId/star` | star / unstar a message in one of my chats. Idempotent. Sends `message_starred` to my apps |
+| `GET /messages/starred?limit&before&beforeId` | my stars, newest first, only from chats I am in. Cursor = last item's `starredAt` + `starId` |
+| `POST /messages/:messageId/forward {targets: [{chatId, id}]}` | copy a message to 1 to 5 of my chats (see below) |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
+
+## Forwarding
+
+- The server checks everything first: the source message is in one of my chats, every target chat is mine, no chat or id
+  appears twice, and an `id` that already exists is my message in that same chat. If one check fails, nothing is sent.
+- Then each copy goes through `createMessage` with `forwarded: true`, so it is delivered, ticked, counted as unread and shown in
+  the inbox like any other message. Attachments point at the same file; nothing is copied on disk.
+- `id` per target comes from the sender's app, as for any message. If the database fails half way, sending the same request again
+  fills in the missing copies without duplicating the ones already saved.
 
 ## Client
 

@@ -1,4 +1,4 @@
-import { CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
+import { CheckCheck, LogOut, MessageSquarePlus, Search, Star } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
@@ -97,6 +97,9 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 				<h1 className='flex-1 text-[22px] font-bold text-[#641368]'>Chats</h1>
 				<button type='button' aria-label='New chat' title='New chat' onClick={onNewChat} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<MessageSquarePlus size={22} />
+				</button>
+				<button type='button' aria-label='Starred messages' title='Starred messages' onClick={() => navigate('/starred')} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
+					<Star size={20} />
 				</button>
 				<button type='button' aria-label='Log out' title='Log out' onClick={logout} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<LogOut size={20} />

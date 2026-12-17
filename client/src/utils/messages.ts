@@ -1,5 +1,7 @@
 import type { Message } from '~/types';
 
+export const MAX_FORWARD_TARGETS = 5;
+
 const statusRank: Record<string, number> = { failed: 0, sending: 1, sent: 2, delivered: 3, read: 4 };
 const rankOf = (status?: string) => statusRank[status || 'sent'] ?? 2;
 const timeOf = (m: Message) => new Date(m.createdAt).getTime() || 0;

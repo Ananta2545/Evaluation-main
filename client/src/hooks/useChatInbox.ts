@@ -6,6 +6,7 @@ import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { ChatSummary, Message, MessageStatus } from '~/types';
 
 export const INBOX_KEY = ['chats'];
+export const fetchChats = async () => (await api.get('/chats')).data.chats as ChatSummary[];
 
 const byLatest = (a: ChatSummary, b: ChatSummary) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
 const isVisible = () => document.visibilityState === 'visible';
@@ -24,7 +25,7 @@ export const useChatInbox = (openChatId?: string) => {
 
 	const query = useQuery({
 		queryKey: INBOX_KEY,
-		queryFn: async () => (await api.get('/chats')).data.chats as ChatSummary[],
+		queryFn: fetchChats,
 		enabled: !!user,
 		refetchOnWindowFocus: false,
 	});

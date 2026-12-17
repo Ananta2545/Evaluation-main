@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStarredEvent, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -28,6 +28,12 @@ export const useConversation = (chatId: string) => {
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
+	const [hasMore, setHasMore] = useState(false);
+	const [loadingOlder, setLoadingOlder] = useState(false);
+	// refs, because loadOlder and jumpTo run several pages in a row before React renders again
+	const hasMoreRef = useRef(false);
+	const oldestId = useRef<string | null>(null);
+	const olderRequest = useRef<Promise<Message[]> | null>(null);
 	const me = user?._id ?? '';
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
@@ -43,18 +49,67 @@ export const useConversation = (chatId: string) => {
 		[socket, chatId, me]
 	);
 
-	// Loads the latest page. Messages still being sent stay in the list.
+	const setOlderState = (more: boolean, oldest: string | null) => {
+		hasMoreRef.current = more;
+		setHasMore(more);
+		oldestId.current = oldest;
+	};
+
+	// Loads the latest page. Messages still being sent stay in the list, and so do older pages, unless the latest page
+	// does not reach them (more than a page was missed while offline): then they are dropped so no gap is left.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
-		reportRead(data.messages);
+		const page = data.messages as Message[];
+		const reaches = !data.hasMore || page.some((m) => messagesRef.current.some((p) => p._id === m._id));
+		if (!reaches || !oldestId.current) setOlderState(data.hasMore, page[0]?._id ?? null);
+		setMessages((prev) => mergeMessages(reaches ? prev : prev.filter((m) => m.status === 'sending' || m.status === 'failed'), page));
+		reportRead(page);
 	}, [chatId, reportRead]);
+
+	/** Loads the page before the oldest loaded message and resolves with it. A call while one is loading waits for that one. */
+	const loadOlder = useCallback(() => {
+		if (olderRequest.current) return olderRequest.current;
+		if (!hasMoreRef.current || !oldestId.current) return Promise.resolve([]);
+		setLoadingOlder(true);
+		olderRequest.current = api
+			.get(`/messages/${chatId}`, { params: { before: oldestId.current } })
+			.then(({ data }) => {
+				const page = data.messages as Message[];
+				setOlderState(data.hasMore, page[0]?._id ?? oldestId.current);
+				setMessages((prev) => mergeMessages(prev, page));
+				return page;
+			})
+			.catch((err) => {
+				// one toast, however many scrolls retry while the server is unreachable
+				toast.error(errorMessage(err, 'Could not load older messages'), { id: 'load-older' });
+				throw err;
+			})
+			.finally(() => {
+				olderRequest.current = null;
+				setLoadingOlder(false);
+			});
+		return olderRequest.current;
+	}, [chatId]);
+
+	/** Loads older pages (at most 10) until the message is there. Resolves with whether it was found. */
+	const jumpTo = useCallback(
+		async (messageId: string) => {
+			let found = messagesRef.current.some((m) => m._id === messageId);
+			for (let i = 0; i < 10 && !found && hasMoreRef.current; i++) {
+				const page = await loadOlder();
+				found = page.some((m) => m._id === messageId);
+			}
+			return found;
+		},
+		[loadOlder]
+	);
 
 	useEffect(() => {
 		let cancelled = false;
 		setLoading(true);
 		setError(null);
 		setMessages([]);
+		setOlderState(false, null);
 		setPartnerTyping(false);
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
@@ -98,6 +153,26 @@ export const useConversation = (chatId: string) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
+
+	const setStarred = useCallback((id: string, starred: boolean) => {
+		setMessages((prev) => prev.map((m) => (m._id === id ? { ...m, starred } : m)));
+	}, []);
+
+	// my other tabs (or the starred list) starred or unstarred a message
+	useSocketEvent<MessageStarredEvent>('message_starred', (e) => e.chatId === chatId && setStarred(e.messageId, e.starred));
+
+	const toggleStar = useCallback(
+		(message: Message) => {
+			const starred = !message.starred;
+			setStarred(message._id, starred);
+			const url = `/messages/${message._id}/star`;
+			(starred ? api.put(url) : api.delete(url)).catch((err) => {
+				setStarred(message._id, !starred);
+				toast.error(errorMessage(err, 'Could not update the star'));
+			});
+		},
+		[setStarred]
+	);
 
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
@@ -191,5 +266,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, hasMore, loadingOlder, loadOlder, jumpTo, toggleStar };
 };
