@@ -58,11 +58,11 @@ const setupSocket = (httpServer) => {
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
 				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+				await createMessage({ chat, senderId: me, id: payload._id, content, replyTo: payload.replyTo ?? null });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
-				reply({ ok: false, error: 'Could not send the message' });
+				reply({ ok: false, error: err.status ? err.message : 'Could not send the message' });
 			}
 		});
 

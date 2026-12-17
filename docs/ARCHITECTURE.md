@@ -22,14 +22,14 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], replyTo (Message \| null), type (`text`), status (`sent` / `delivered` / `read`) |
 
 ## Sending a message
 
 ```
 sender app                              server                                  receiver app
  1. makes id, shows message "sending"
- 2. emit newMessage {chatId,message,_id} ─►
+ 2. emit newMessage {chatId,message,_id,replyTo?} ─►
                                           checks sender is in the chat
                                           saves Message (same _id), bumps chat.lastActivityAt
                       ◄─ messageSent ─────  to the sender's apps  (→ "sent")
@@ -52,7 +52,7 @@ Client → server
 
 | Event | Payload | Notes |
 | --- | --- | --- |
-| `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `newMessage` | `{ chatId, message, _id, replyTo? }` + ack `{ ok, error? }` | text only; attachments go through REST; optional `replyTo` must belong to the same chat |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
@@ -79,7 +79,7 @@ Server → client
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
-| `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `replyTo?`, `files[]` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
 
@@ -95,3 +95,4 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+- Quoted replies: `Message.replyTo` stores the referenced message id in the same chat; `toMessageDto` serializes a compact `replyTo` preview (falling back to `{ _id, deleted: true }` when the original message no longer exists).

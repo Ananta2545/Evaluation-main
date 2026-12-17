@@ -1,9 +1,10 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
+const HttpError = require('../utils/httpError');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { isId, otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -14,19 +15,39 @@ const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
  *  - the sender's other open apps get `messageSent` (the sending app uses it to show the first tick),
  *    the receiver's apps get `newMessageReceived`
  */
-const createMessage = async ({ chat, senderId, id, content = '', attachments = [] }) => {
+const createMessage = async ({ chat, senderId, id, content = '', attachments = [], replyTo = null }) => {
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
+
+	let replyToDoc = null;
+	if (replyTo !== undefined && replyTo !== null && replyTo !== '') {
+		if (!isId(replyTo)) throw new HttpError(400, 'Invalid replyTo message id');
+		replyToDoc = await Message.findOne({ _id: replyTo, chat: chat._id }, { _id: 1, sender: 1, content: 1, attachments: 1 }).lean();
+		if (!replyToDoc) throw new HttpError(400, 'Replied message not found in this chat');
+	}
 
 	let message = await Message.findById(_id);
 	if (message) {
 		// A retry of a message that was already saved: nothing new to store, tell the sender again
 		if (String(message.sender) !== String(senderId)) throw new Error('Message id already used');
+		if (message.replyTo && !replyToDoc) {
+			replyToDoc = (await Message.findOne({ _id: message.replyTo, chat: chat._id }, { _id: 1, sender: 1, content: 1, attachments: 1 }).lean()) || message.replyTo;
+		}
 	} else {
-		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
+		message = await Message.create({
+			_id,
+			chat: chat._id,
+			sender: senderId,
+			content,
+			attachments,
+			replyTo: replyToDoc ? replyToDoc._id : null,
+		});
 		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
 	}
 
-	const dto = toMessageDto(message);
+	const plain = message.toObject();
+	plain.replyTo = replyToDoc || (plain.replyTo ? plain.replyTo : null);
+	const dto = toMessageDto(plain);
+
 	const receiverId = otherParticipant(chat, senderId);
 	emitToUser(senderId, 'messageSent', dto);
 	emitToUser(receiverId, 'newMessageReceived', dto);
