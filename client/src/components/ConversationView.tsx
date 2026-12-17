@@ -18,7 +18,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
-import { DELETED_TEXT, canDeleteForEveryone } from '~/utils/messages';
+import { DELETED_TEXT, canDeleteForEveryone, whyNotForEveryone } from '~/utils/messages';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -501,6 +501,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			<DeleteMessageDialog
 				open={!!toDelete}
 				forEveryone={!!toDelete && canDeleteForEveryone(toDelete, user?._id ?? '')}
+				note={toDelete && whyNotForEveryone(toDelete, user?._id ?? '')}
 				onDelete={(scope) => (toDelete ? deleteMessage(toDelete._id, scope) : Promise.resolve(false))}
 				onClose={() => setToDelete(null)}
 			/>

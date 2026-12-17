@@ -8,13 +8,15 @@ interface DeleteMessageDialogProps {
 	open: boolean;
 	/** offer "Delete for everyone": my own message, still within the time limit */
 	forEveryone: boolean;
+	/** shown when "Delete for everyone" is not offered, saying why */
+	note?: string | null;
 	/** resolves to true when the server deleted it */
 	onDelete: (scope: DeleteScope) => Promise<boolean>;
 	onClose: () => void;
 }
 
 /** "Delete message?" with "Delete for me" and, when allowed, "Delete for everyone" */
-export const DeleteMessageDialog = ({ open, forEveryone, onDelete, onClose }: DeleteMessageDialogProps) => {
+export const DeleteMessageDialog = ({ open, forEveryone, note, onDelete, onClose }: DeleteMessageDialogProps) => {
 	const [busy, setBusy] = useState<DeleteScope | null>(null);
 
 	const run = async (scope: DeleteScope) => {
@@ -34,6 +36,7 @@ export const DeleteMessageDialog = ({ open, forEveryone, onDelete, onClose }: De
 					<DialogTitle>Delete message?</DialogTitle>
 					<DialogDescription>
 						{forEveryone ? '"Delete for everyone" removes it, and any files, for both of you.' : 'It will be removed from this chat on your devices only.'}
+						{note && <span className='mt-1.5 block text-xs'>{note}</span>}
 					</DialogDescription>
 				</DialogHeader>
 				<DialogFooter className='gap-2 sm:space-x-0'>

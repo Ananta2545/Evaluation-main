@@ -46,3 +46,10 @@ export const DELETE_FOR_EVERYONE_MS = 15 * 60 * 1000;
 
 export const canDeleteForEveryone = (m: Message, me: string) =>
 	m.sender === me && !m.deleted && Date.now() - new Date(m.createdAt).getTime() < DELETE_FOR_EVERYONE_MS;
+
+/** Why "Delete for everyone" is not offered, so its absence does not look like a fault */
+export const whyNotForEveryone = (m: Message, me: string) => {
+	if (m.deleted || canDeleteForEveryone(m, me)) return null;
+	if (m.sender !== me) return 'Only the sender can delete it for everyone.';
+	return `Delete for everyone is only possible within ${DELETE_FOR_EVERYONE_MS / 60000} minutes of sending.`;
+};
