@@ -8,6 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
+import { EmojiPicker } from '~/components/emoji-picker';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
@@ -36,6 +37,31 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+	const insertEmoji = (emoji: string) => {
+    const textarea = messageInputRef.current;
+
+    if (!textarea) {
+        setNewMessage((current) => current + emoji);
+        return;
+    }
+
+    const start = textarea.selectionStart ?? newMessage.length;
+    const end = textarea.selectionEnd ?? start;
+
+    const updatedMessage =
+        newMessage.slice(0, start) + emoji + newMessage.slice(end);
+
+    setNewMessage(updatedMessage);
+
+    if (updatedMessage.trim()) notifyTyping();
+
+    requestAnimationFrame(() => {
+        textarea.focus();
+
+        const newCursorPosition = start + emoji.length;
+        textarea.setSelectionRange(newCursorPosition, newCursorPosition);
+    });
+};
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -398,6 +424,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					onPaste={handlePaste}
 					leading={
 						<>
+						 <EmojiPicker onSelect={insertEmoji} />
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
 									<Button variant='ghost' size='icon' type='button' aria-label='Attach a file' title='Attach a file' className={composerIconClass}>
