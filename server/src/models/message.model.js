@@ -26,7 +26,20 @@ const messageSchema = new Schema(
 	{ timestamps: true }
 );
 
+const reactionSchema = new Schema({
+	user: {
+		type: Schema.Types.ObjectId,
+		ref: 'User', 
+		required: true
+	},
+	emoji: {
+		type: String,
+		required: true
+	}
+})
+
 messageSchema.index({ chat: 1, createdAt: -1 });
-messageSchema.index({ chat: 1, sender: 1, status: 1 });
+messageSchema.index({ chat: 1, sender: 1, status: 1, reactions: {type: [reactionSchema], default: []} });
+
 
 module.exports = model('Message', messageSchema);
