@@ -30,3 +30,27 @@ test('an id already used in one chat cannot be reused in another chat', async ()
 	const { body } = await t.api('GET', `/messages/${ac}`, { token: ann.token });
 	assert.equal(body.messages.some((m) => m._id === '65f100000000000000000001'), false);
 });
+
+test('star and unstar are idempotent and tell only my own apps', async () => {
+	const [a2, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const id = '65f100000000000000000001';
+	let bobGot = false;
+	b.on('message_starred', () => (bobGot = true));
+	const live = t.waitFor(a2, 'message_starred');
+	const first = await t.api('PUT', `/messages/${id}/star`, { token: ann.token });
+	assert.equal(first.status, 200);
+	assert.deepEqual(await live, { messageId: id, chatId: ab, starred: true });
+	assert.equal((await t.api('PUT', `/messages/${id}/star`, { token: ann.token })).status, 200);
+	assert.equal((await t.api('DELETE', `/messages/${id}/star`, { token: ann.token })).body.starred, false);
+	assert.equal((await t.api('DELETE', `/messages/${id}/star`, { token: ann.token })).status, 200);
+	await new Promise((r) => setTimeout(r, 150));
+	assert.equal(bobGot, false);
+});
+
+test('starring a message from a chat I am not in is refused', async () => {
+	const b = await t.socketFor(bob.token);
+	await sendText(b, bc, '65f100000000000000000002', 'bob to cat');
+	assert.equal((await t.api('PUT', '/messages/65f100000000000000000002/star', { token: ann.token })).status, 404);
+	assert.equal((await t.api('DELETE', '/messages/65f100000000000000000002/star', { token: ann.token })).status, 404);
+	assert.equal((await t.api('PUT', '/messages/not-an-id/star', { token: ann.token })).status, 400);
+});
