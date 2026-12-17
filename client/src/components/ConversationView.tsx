@@ -7,6 +7,7 @@ import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
+import { EditMessageDialog } from '~/components/EditMessageDialog';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
@@ -14,11 +15,12 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
@@ -26,7 +28,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, editMessage } = useConversation(chat._id);
+	const [editingMessage, setEditingMessage] = useState<Message | null>(null);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -278,6 +281,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						)}
 						{messages.map((msg, msgIndex, list) => {
 							const isUserMessage = msg.sender === user?._id;
+							// The server checks the time limit again when the edit is saved.
+							const canEdit = isUserMessage && !!msg.content &&
+								msg.status !== 'sending' && msg.status !== 'failed' &&
+								Date.now() - new Date(msg.createdAt).getTime() < EDIT_WINDOW_MS;
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
@@ -309,6 +316,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{canEdit && (
+												<button type='button' onClick={() => setEditingMessage(msg)} className='mr-2 rounded px-1 py-1 text-xs underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700'>
+													Edit
+												</button>
+											)}
+											{msg.editedAt && <span>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
@@ -453,6 +466,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 			</div>
 
+			{editingMessage && (
+				<EditMessageDialog
+					key={editingMessage._id}
+					message={editingMessage}
+					onSave={editMessage}
+					onClose={() => setEditingMessage(null)}
+				/>
+			)}
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>
 				<DialogContent>
