@@ -17,6 +17,7 @@ const messageSchema = new Schema(
 		chat: { type: Schema.Types.ObjectId, ref: 'Chat', required: true },
 		sender: { type: Schema.Types.ObjectId, ref: 'User', required: true },
 		content: { type: String, trim: true, maxlength: 4000, default: '' },
+		editedAt: { type: Date, default: null },
 		attachments: { type: [attachmentSchema], default: [] },
 		// Extension point: new kinds of message (reply, system notice, ...) get a new type
 		type: { type: String, enum: ['text'], default: 'text' },
