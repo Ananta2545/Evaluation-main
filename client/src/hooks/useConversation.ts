@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageReaction, MessageStatus, ReactionEmoji } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
+import { applyOptimisticReaction, getUserReaction } from '~/utils/reactions';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -28,6 +29,10 @@ export const useConversation = (chatId: string) => {
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
+	const reactionSeqRef = useRef(new Map<string, number>());
+	const localReactionOpRef = useRef(new Map<string, number>());
+	const reactionQueueRef = useRef(new Map<string, Promise<void>>());
+	const confirmedReactionsRef = useRef(new Map<string, MessageReaction[]>());
 	const me = user?._id ?? '';
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
@@ -46,6 +51,10 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
+		reactionSeqRef.current.clear();
+		for (const m of data.messages as Message[]) {
+			confirmedReactionsRef.current.set(m._id, m.reactions ?? []);
+		}
 		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
@@ -56,6 +65,10 @@ export const useConversation = (chatId: string) => {
 		setError(null);
 		setMessages([]);
 		setPartnerTyping(false);
+		reactionSeqRef.current.clear();
+		localReactionOpRef.current.clear();
+		reactionQueueRef.current.clear();
+		confirmedReactionsRef.current.clear();
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
 			.finally(() => !cancelled && setLoading(false));
@@ -97,6 +110,18 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
+	});
+
+	useSocketEvent<{ chatId: string; messageId: string; reactions: MessageReaction[]; seq?: number }>('message_reaction', (e) => {
+		if (e.chatId !== chatId) return;
+		if (typeof e.seq === 'number') {
+			const prevSeq = reactionSeqRef.current.get(e.messageId) ?? 0;
+			if (e.seq <= prevSeq) return;
+			reactionSeqRef.current.set(e.messageId, e.seq);
+		}
+		const nextReactions = e.reactions ?? [];
+		confirmedReactionsRef.current.set(e.messageId, nextReactions);
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: nextReactions } : m)));
 	});
 
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
@@ -174,6 +199,56 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	const toggleReaction = useCallback(
+		(messageId: string, emoji: ReactionEmoji) => {
+			if (!me) return;
+			const target = messagesRef.current.find((m) => m._id === messageId);
+			if (!target || target.status === 'sending' || target.status === 'failed') return;
+
+			const currentEmoji = getUserReaction(target.reactions, me);
+			const nextEmoji = currentEmoji === emoji ? null : emoji;
+			if (!confirmedReactionsRef.current.has(messageId)) {
+				confirmedReactionsRef.current.set(messageId, target.reactions ?? []);
+			}
+
+			const opId = (localReactionOpRef.current.get(messageId) ?? 0) + 1;
+			localReactionOpRef.current.set(messageId, opId);
+
+			const optimistic = applyOptimisticReaction(target.reactions, me, nextEmoji);
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: optimistic } : m)));
+
+			const prevChain = reactionQueueRef.current.get(messageId) ?? Promise.resolve();
+			const task = prevChain
+				.catch(() => {})
+				.then(async () => {
+					try {
+						const { data } = nextEmoji
+							? currentEmoji
+								? await api.put(`/messages/${messageId}/reactions`, { emoji: nextEmoji })
+								: await api.post(`/messages/${messageId}/reactions`, { emoji: nextEmoji })
+							: await api.delete(`/messages/${messageId}/reactions`);
+						const serverReactions: MessageReaction[] = data.reactions ?? [];
+						const prevSeq = reactionSeqRef.current.get(messageId) ?? 0;
+						if (typeof data.seq !== 'number' || data.seq >= prevSeq) {
+							if (typeof data.seq === 'number') reactionSeqRef.current.set(messageId, data.seq);
+							confirmedReactionsRef.current.set(messageId, serverReactions);
+							if (localReactionOpRef.current.get(messageId) === opId) {
+								setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: serverReactions } : m)));
+							}
+						}
+					} catch (err) {
+						if (localReactionOpRef.current.get(messageId) === opId) {
+							const fallback = confirmedReactionsRef.current.get(messageId) ?? [];
+							setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: fallback } : m)));
+							toast.error(errorMessage(err, 'Could not update reaction'));
+						}
+					}
+				});
+			reactionQueueRef.current.set(messageId, task);
+		},
+		[me]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +266,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, toggleReaction, notifyTyping };
 };

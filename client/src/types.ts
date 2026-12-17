@@ -9,6 +9,14 @@ export interface User {
 
 export type MessageStatus = 'sending' | 'failed' | 'sent' | 'delivered' | 'read';
 
+export type ReactionEmoji = string;
+
+export interface MessageReaction {
+	emoji: string;
+	count: number;
+	userIds: string[];
+}
+
 export interface Attachment {
 	url: string;
 	name?: string;
@@ -26,6 +34,7 @@ export interface Message {
 	attachments?: Attachment[];
 	type?: 'text';
 	status: MessageStatus;
+	reactions?: MessageReaction[];
 	createdAt: string;
 }
 
