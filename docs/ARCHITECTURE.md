@@ -21,8 +21,20 @@
 | Model | Fields |
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
-| Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Chat | isGroup, participants (2 for a one-to-one chat, 1 to 50 for a group), pairKey (one-to-one only: unique "idA:idB", so a pair has one chat), name / admins / createdBy (groups only), lastActivityAt |
+| Message | chat, sender, content (max 4000), attachments[], type (`text` or `system`), status (`sent` / `delivered` / `read`), recipients[], deliveredTo[], readBy[] |
+
+**Groups.** A group has a name, one or more admins and up to 50 members. Only admins rename, add, remove and promote; anyone can
+leave. A group always keeps an admin: when the last one goes, the member who has been in the group longest takes over. When the
+last person leaves, the group and its messages are deleted. Every change is also written into the chat as a `system` message
+("Ann added Bob") that everyone sees live. System messages have no ticks and are never "unread".
+
+**Who sees what.** A message stores `recipients`: the other members *at the moment it was sent*. A member only sees messages they
+sent or that were sent to them, so someone added later sees no history, and removed people lose access to the whole chat.
+
+**Ticks in a group.** `deliveredTo` and `readBy` record each person. `status` is for everyone: it becomes `delivered` when every
+recipient has the message and `read` only when every recipient has read it. People who left don't hold it back (when someone
+leaves, `refreshStatuses` re-checks the messages that were waiting for them). In a one-to-one chat this is the same as before.
 
 ## Sending a message
 
@@ -62,10 +74,12 @@ Server → client
 | Event | Payload | To |
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
-| `newMessageReceived` | message DTO | the receiver's apps |
-| `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
-| `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
-| `isOnline` | `{ userId, online }` | people who share a chat with that user |
+| `newMessageReceived` | message DTO | the apps of every other member |
+| `messages_status` | `{ chatId, messageIds, status }` | the sender's apps (in a group: only when the status changes for everyone) |
+| `chatUpdated` | chat DTO (name, `members`, `admins`) | every current member, when a group changes |
+| `removedFromChat` | `{ chatId }` | a person who was removed from a group or left it |
+| `typing` / `stopTyping` | `{ chatId, senderId }` | every other member |
+| `isOnline` | `{ userId, online }` | people who share a chat (one-to-one or group) with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
 
 ## REST API
@@ -77,6 +91,11 @@ Server → client
 | `GET /chats` | my chats with `lastMessage` and `unreadCount` |
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |
+| `POST /chats/groups {name, userIds[]}` | create a group; the caller is its admin |
+| `PATCH /chats/:chatId {name}` | rename a group (admin) |
+| `POST /chats/:chatId/members {userIds[]}` | add people (admin) |
+| `DELETE /chats/:chatId/members/:userId` | remove someone (admin), or leave (`userId` is yours) |
+| `PATCH /chats/:chatId/members/:userId {admin}` | make someone an admin, or take it away (admin) |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
@@ -92,6 +111,13 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 
 ## Where to hook in
 
-- New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
+- New message kinds: `Message.type` enum, `messageDto.js`, `ConversationView.tsx`.
+- Changing who is in a chat: `group.controller.js` (checks the caller with `requireGroupFor`), then `groupService.broadcastChat` + `announce`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+
+## Upgrading an existing database
+
+`pairKey` is now optional (groups have none), so its unique index must be sparse. On a database created before groups, drop the old
+index once and let the server recreate it: `db.chats.dropIndex('pairKey_1')`. Existing one-to-one chats and messages keep working
+as they are (messages without `recipients` are treated as sent to the other person).
