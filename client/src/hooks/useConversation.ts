@@ -9,6 +9,17 @@ import { toast } from 'sonner';
 const SEND_TIMEOUT_MS = 10_000;
 
 type Pending = { text: string };
+type ReactionUpdate = {
+	chatId: string;
+	messageId: string;
+	reactions: Record<string, string>;
+	reactionVersion: number;
+};
+
+const applyReaction = (message: Message, update?: ReactionUpdate): Message => {
+	if (!update || update.reactionVersion <= (message.reactionVersion ?? 0)) return message;
+	return { ...message, reactions: update.reactions, reactionVersion: update.reactionVersion };
+};
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
@@ -29,6 +40,30 @@ export const useConversation = (chatId: string) => {
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
 	const me = user?._id ?? '';
+	const reacting = useRef(new Set<string>());
+	const loadingReactions = useRef<Map<string, ReactionUpdate> | null>(null);
+
+	useSocketEvent<ReactionUpdate>('reactionUpdated', (event) => {
+		if (event.chatId !== chatId) return;
+		const buffer = loadingReactions.current;
+		if (buffer && (buffer.get(event.messageId)?.reactionVersion ?? 0) < event.reactionVersion) {
+			buffer.set(event.messageId, event);
+		}
+		setMessages((prev) => prev.map((m) => m._id === event.messageId ? applyReaction(m, event) : m));
+	});
+
+	const reactToMessage = useCallback((messageId: string, emoji: string | null) => {
+		if (!socket?.connected) {
+			toast.error('Reconnect to react to a message');
+			return;
+		}
+		if (reacting.current.has(messageId)) return;
+		reacting.current.add(messageId);
+		socket.timeout(SEND_TIMEOUT_MS).emit('setReaction', { chatId, messageId, emoji }, (err: Error | null, result?: { ok: boolean }) => {
+			reacting.current.delete(messageId);
+			if (err || !result?.ok) toast.error('Could not confirm reaction. Please try again.');
+		});
+	}, [socket, chatId]);
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
 		setMessages((prev) => prev.map((m) => (m._id === id && (!onlyIf || onlyIf.includes(m.status)) ? { ...m, status } : m)));
@@ -45,9 +80,18 @@ export const useConversation = (chatId: string) => {
 
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
-		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
-		reportRead(data.messages);
+		// A live update can arrive before the corresponding history page has rendered.
+		const buffer = new Map<string, ReactionUpdate>();
+		loadingReactions.current = buffer;
+		try {
+			const { data } = await api.get(`/messages/${chatId}`);
+			if (loadingReactions.current !== buffer) return;
+			const page = (data.messages as Message[]).map((m) => applyReaction(m, buffer.get(m._id)));
+			setMessages((prev) => mergeMessages(prev, page));
+			reportRead(page);
+		} finally {
+			if (loadingReactions.current === buffer) loadingReactions.current = null;
+		}
 	}, [chatId, reportRead]);
 
 	useEffect(() => {
@@ -191,5 +235,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, reactToMessage };
 };
