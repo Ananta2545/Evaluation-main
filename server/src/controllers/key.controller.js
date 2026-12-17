@@ -106,9 +106,18 @@ const postChatKeys = asyncHandler(async (req, res) => {
 		const { modifiedCount } = await Chat.updateOne({ _id: chat._id, keyEpoch: chat.keyEpoch, participants: chat.participants }, { $set: { keyEpoch: epoch, needsRotation: false }, $push: { keys: { $each: entries } } });
 		if (!modifiedCount) throw new HttpError(409, 'The chat keys changed, please try again');
 	} else if (epoch === chat.keyEpoch && epoch > 0 && !chat.needsRotation) {
+		let added = 0;
 		for (const entry of entries) {
 			if (chat.keys.some((k) => k.epoch === epoch && idOf(k.user) === entry.user)) continue;
-			await Chat.updateOne({ _id: chat._id, keyEpoch: epoch, keys: { $not: { $elemMatch: { user: entry.user, epoch } } } }, { $push: { keys: entry } });
+			const { modifiedCount } = await Chat.updateOne({ _id: chat._id, keyEpoch: epoch, keys: { $not: { $elemMatch: { user: entry.user, epoch } } } }, { $push: { keys: entry } });
+			added += modifiedCount;
+		}
+		if (!added) {
+			// Another member already created/shared these keys before this request read the chat: signal 409 so callers re-sync instead of thinking their upload won
+			if (entries.every((e) => chat.keys.some((k) => k.epoch === epoch && idOf(k.user) === e.user && idOf(k.wrappedBy) !== String(me)))) {
+				throw new HttpError(409, 'The chat keys changed, please try again');
+			}
+			return res.json({ success: true });
 		}
 	} else {
 		throw new HttpError(409, 'The chat keys changed, please try again');

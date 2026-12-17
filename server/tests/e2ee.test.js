@@ -118,8 +118,9 @@ test('chat keys: wrapped for every member; the server checks who, never what', a
 	// two members making the first key at the same moment: exactly one wins, the other is told to use theirs
 	const results = await Promise.all([post(ann, { epoch: 1, keys: [wrapped(ann.user._id), wrapped(dan.user._id)] }), post(dan, { epoch: 1, keys: [wrapped(ann.user._id), wrapped(dan.user._id)] })]);
 	assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+	const winner = results[0].status === 200 ? ann : dan;
 	assert.equal((await api(ann, 'GET', `/chats/${chat}/keys`)).body.keyEpoch, 1);
-	assert.equal((await post(ann, { epoch: 1, keys: [wrapped(ann.user._id), wrapped(dan.user._id)] })).status, 200); // sharing again changes nothing...
+	assert.equal((await post(winner, { epoch: 1, keys: [wrapped(ann.user._id), wrapped(dan.user._id)] })).status, 200); // sharing again changes nothing...
 	assert.equal((await api(ann, 'GET', `/chats/${chat}/keys`)).body.mine.length, 1); // ...and never adds a second copy
 });
 
