@@ -131,6 +131,7 @@ test('bad target lists are refused', async () => {
 	assert.equal((await fwd(ann.token, src, 'x')).status, 400);
 	assert.equal((await fwd(ann.token, src, [{ chatId: ac, id: '65f100000000000000000050' }, { chatId: ac, id: '65f100000000000000000051' }])).status, 400);
 	assert.equal((await fwd(ann.token, src, [{ chatId: { $ne: null }, id: '65f100000000000000000052' }])).status, 400);
+	assert.equal((await fwd(ann.token, src, [{ chatId: 123, id: '65f100000000000000000053' }])).status, 400);
 });
 
 test('a target id that belongs to another chat is refused', async () => {

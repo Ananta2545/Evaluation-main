@@ -76,7 +76,8 @@ const forwardMessage = asyncHandler(async (req, res) => {
 	}
 	const chatIds = targets.map((target) => target?.chatId);
 	const ids = targets.map((target) => target?.id);
-	const allIds = [...chatIds, ...ids].every((v) => isId(v));
+	// typeof first: a number passes isValidObjectId but is not an id, and would throw instead of answering 400
+	const allIds = [...chatIds, ...ids].every((v) => typeof v === 'string' && isId(v));
 	if (!allIds || new Set(chatIds).size !== targets.length || new Set(ids).size !== targets.length) {
 		throw new HttpError(400, 'Invalid forward targets');
 	}
