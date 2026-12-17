@@ -20,7 +20,12 @@ router.get('/users', isLoggedIn, users.searchUsers);
 
 router.get('/chats', isLoggedIn, chats.listChats);
 router.post('/chats', isLoggedIn, chats.accessChat);
+router.post('/chats/group', isLoggedIn, chats.createGroup);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
+router.patch('/chats/:chatId', isLoggedIn, chats.renameGroup);
+router.post('/chats/:chatId/members', isLoggedIn, chats.addMembers);
+router.delete('/chats/:chatId/members/:userId', isLoggedIn, chats.removeMember);
+router.patch('/chats/:chatId/admins/:userId', isLoggedIn, chats.setMemberAdmin);
 
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);

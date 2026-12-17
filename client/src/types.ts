@@ -24,7 +24,7 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
-	type?: 'text';
+	type?: 'text' | 'system';
 	status: MessageStatus;
 	createdAt: string;
 }
@@ -36,6 +36,7 @@ export interface Partner extends User {
 export interface LastMessage {
 	_id?: string;
 	content: string;
+	type?: 'text' | 'system';
 	hasAttachments: boolean;
 	senderId: string;
 	status: MessageStatus;
@@ -44,6 +45,11 @@ export interface LastMessage {
 
 export interface ChatSummary {
 	_id: string;
+	isGroup?: boolean;
+	name?: string;
+	participants?: Partner[];
+	admins?: string[];
+	createdBy?: string | null;
 	partner: Partner | null;
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;

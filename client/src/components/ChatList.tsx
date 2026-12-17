@@ -1,4 +1,4 @@
-import { CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
+import { CheckCheck, LogOut, MessageSquarePlus, Search, Users } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
@@ -15,6 +15,7 @@ interface ChatListProps {
 	/** chats whose partner is typing right now */
 	typing?: Record<string, boolean>;
 	onNewChat: () => void;
+	onNewGroup: () => void;
 }
 
 const TypingText = () => <span className='font-medium text-green-600'>typing…</span>;
@@ -24,16 +25,21 @@ const UnreadBadge = ({ count }: { count?: number }) =>
 		<span className='flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[#641368] px-1.5 text-[11px] font-bold text-white'>{count > 99 ? '99+' : count}</span>
 	) : null;
 
-const Avatar = ({ src, alt }: { src?: string; alt: string }) => (
-	<img
-		src={src ? fileUrl(src) : '/assets/person.jpg'}
-		alt={alt}
-		className='h-12 w-12 shrink-0 rounded-full object-cover'
-		onError={(e) => {
-			e.currentTarget.src = '/assets/person.jpg';
-		}}
-	/>
-);
+const Avatar = ({ src, alt, isGroup }: { src?: string; alt: string; isGroup?: boolean }) =>
+	isGroup ? (
+		<div className='flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-purple-100 text-[#641368]'>
+			<Users size={22} />
+		</div>
+	) : (
+		<img
+			src={src ? fileUrl(src) : '/assets/person.jpg'}
+			alt={alt}
+			className='h-12 w-12 shrink-0 rounded-full object-cover'
+			onError={(e) => {
+				e.currentTarget.src = '/assets/person.jpg';
+			}}
+		/>
+	);
 
 const Row = ({
 	avatar,
@@ -69,10 +75,10 @@ const Row = ({
 
 let savedListScrollTop = 0;
 
-const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => {
+const ChatList = ({ chats, loading, typing = {}, onNewChat, onNewGroup }: ChatListProps) => {
 	const navigate = useNavigate();
 	const { chatId } = useParams();
-	const { logout } = useAuth();
+	const { user, logout } = useAuth();
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<Filter>('all');
 	const listRef = useRef<HTMLDivElement>(null);
@@ -80,10 +86,11 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 		if (listRef.current) listRef.current.scrollTop = savedListScrollTop;
 	}, [chats.length > 0]);
 
+	const titleOf = (c: ChatSummary) => (c.isGroup ? c.name || 'Group' : c.partner?.name || 'Deleted user');
 	const unreadChats = chats.filter((c) => c.unreadCount).length;
 	const q = query.trim().toLowerCase();
 	const shown = useMemo(
-		() => chats.filter((c) => (!q || (c.partner?.name || '').toLowerCase().includes(q)) && (filter === 'all' || !!c.unreadCount)),
+		() => chats.filter((c) => (!q || titleOf(c).toLowerCase().includes(q)) && (filter === 'all' || !!c.unreadCount)),
 		[chats, q, filter]
 	);
 	const filters: { id: Filter; label: string; count?: number }[] = [
@@ -97,6 +104,9 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 				<h1 className='flex-1 text-[22px] font-bold text-[#641368]'>Chats</h1>
 				<button type='button' aria-label='New chat' title='New chat' onClick={onNewChat} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<MessageSquarePlus size={22} />
+				</button>
+				<button type='button' aria-label='New group' title='New group' onClick={onNewGroup} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
+					<Users size={21} />
 				</button>
 				<button type='button' aria-label='Log out' title='Log out' onClick={logout} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<LogOut size={20} />
@@ -144,13 +154,21 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 					: shown.map((chat) => {
 							const last = chat.lastMessage;
 							const unread = chat.unreadCount || 0;
-							const mine = !!last && last.senderId !== chat.partner?._id;
+							const isSystem = last?.type === 'system';
+							const mine = !!last && !isSystem && last.senderId === user?._id;
+							const senderName =
+								chat.isGroup && last && !isSystem
+									? mine
+										? 'You'
+										: chat.participants?.find((p) => p._id === last.senderId)?.name.split(' ')[0] || 'Someone'
+									: null;
+							const preview = last ? (senderName ? `${senderName}: ${previewOf(last.content, last.hasAttachments)}` : previewOf(last.content, last.hasAttachments)) : 'No messages yet';
 							return (
 								<Row
 									key={chat._id}
 									active={chatId === chat._id}
-									avatar={<Avatar src={chat.partner?.avatarUrl} alt={chat.partner?.name || 'User'} />}
-									title={chat.partner?.name || 'Deleted user'}
+									avatar={<Avatar src={chat.partner?.avatarUrl} alt={titleOf(chat)} isGroup={chat.isGroup} />}
+									title={titleOf(chat)}
 									time={<span className={unread ? 'font-semibold text-[#641368]' : ''}>{formatListTime(last?.createdAt || chat.lastActivityAt)}</span>}
 									subtitle={
 										typing[chat._id] ? (
@@ -158,7 +176,7 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 										) : (
 											<>
 												{mine && last && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
-												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''}`}>{last ? previewOf(last.content, last.hasAttachments) : 'No messages yet'}</span>
+												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''}`}>{preview}</span>
 											</>
 										)
 									}

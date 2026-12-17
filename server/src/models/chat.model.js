@@ -1,14 +1,37 @@
 const { Schema, model } = require('mongoose');
 
-// A one-to-one conversation. `pairKey` ("<smallerId>:<largerId>") makes a pair of people have exactly one chat,
-// even if both press "new chat" at the same moment.
+// A 1-to-1 or group conversation. For 1-to-1 chats, `pairKey` ("<smallerId>:<largerId>") keeps one chat per pair.
 const chatSchema = new Schema(
 	{
+		isGroup: { type: Boolean, default: false },
+		name: {
+			type: String,
+			trim: true,
+			maxlength: 80,
+			required: function () {
+				return Boolean(this.isGroup);
+			},
+		},
 		participants: {
 			type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
-			validate: [(v) => v.length === 2, 'A chat has exactly two participants'],
+			validate: [
+				function (v) {
+					if (this.isGroup) return v.length >= 1;
+					return v.length === 2;
+				},
+				'Invalid number of chat participants',
+			],
 		},
-		pairKey: { type: String, required: true, unique: true },
+		admins: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
+		createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
+		pairKey: {
+			type: String,
+			required: function () {
+				return !this.isGroup;
+			},
+			unique: true,
+			sparse: true,
+		},
 		// Bumped on every new message: the chat list is sorted by it
 		lastActivityAt: { type: Date, default: Date.now },
 	},

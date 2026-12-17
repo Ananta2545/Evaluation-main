@@ -21,8 +21,8 @@
 | Model | Fields |
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
-| Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Chat | isGroup, name, participants[], admins[], createdBy, pairKey (unique "idA:idB" for 1-to-1), lastActivityAt |
+| Message | chat, sender, content (max 4000), attachments[], type (`text` / `system`), status (`sent` / `delivered` / `read`), deliveredTo[], readBy[] |
 
 ## Sending a message
 
@@ -64,7 +64,9 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
-| `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
+| `typing` / `stopTyping` | `{ chatId, senderId }` | the other participants |
+| `chatUpdated` | chat DTO | all participants of a group (created, renamed, members changed) |
+| `chatRemoved` | `{ chatId }` | a member who left or was removed from a group |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
 
@@ -76,7 +78,12 @@ Server → client
 | `GET /users?search=` | people to chat with |
 | `GET /chats` | my chats with `lastMessage` and `unreadCount` |
 | `POST /chats {userId}` | open (or create) the chat with someone |
+| `POST /chats/group` | create a group chat (`{ name, participantIds }`) |
 | `GET /chats/:chatId` | one chat |
+| `PATCH /chats/:chatId` | rename a group chat (admin only) |
+| `POST /chats/:chatId/members` | add members to a group (admin only) |
+| `DELETE /chats/:chatId/members/:userId` | remove a member (admin only; creator cannot be removed) or leave (`userId` = self) |
+| `PATCH /chats/:chatId/admins/:userId` | promote or demote an admin (`{ admin: boolean }`; creator cannot be demoted by others) |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |

@@ -3,7 +3,7 @@ const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
-const { findChatFor, otherParticipant } = require('../utils/chatAccess');
+const { findChatFor, otherParticipants } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
@@ -11,7 +11,13 @@ const MAX_LENGTH = 4000;
 
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
-	return chats.map((c) => String(c.participants.find((p) => String(p) !== String(userId))));
+	const ids = new Set();
+	for (const c of chats) {
+		for (const p of c.participants) {
+			if (String(p) !== String(userId)) ids.add(String(p));
+		}
+	}
+	return [...ids];
 };
 
 /**
@@ -24,6 +30,8 @@ const partnerIdsOf = async (userId) => {
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
+ *   chatUpdated <chat DTO>                    group created, renamed, or membership changed
+ *   chatRemoved { chatId }                    user left or was removed from a group
  *   isOnline { userId, online }, onlineUsers [ids]
  */
 const setupSocket = (httpServer) => {
@@ -81,7 +89,9 @@ const setupSocket = (httpServer) => {
 		const typingHandler = (event) => async ({ chatId } = {}) => {
 			try {
 				const chat = await findChatFor(chatId, me);
-				if (chat) emitToUser(otherParticipant(chat, me), event, { chatId: String(chat._id), senderId: me });
+				if (!chat) return;
+				const payload = { chatId: String(chat._id), senderId: me };
+				for (const p of otherParticipants(chat, me)) emitToUser(String(p), event, payload);
 			} catch {
 				/* typing is best effort */
 			}

@@ -45,6 +45,7 @@ export const useChatInbox = (openChatId?: string) => {
 				queryClient.invalidateQueries({ queryKey: INBOX_KEY });
 				return;
 			}
+			const isSystem = msg.type === 'system';
 			const looking = openRef.current === msg.chat && isVisible();
 			update((chats) =>
 				chats
@@ -54,8 +55,8 @@ export const useChatInbox = (openChatId?: string) => {
 							: {
 									...c,
 									lastActivityAt: msg.createdAt,
-									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
-									unreadCount: mine || looking ? c.unreadCount : (c.unreadCount || 0) + 1,
+									lastMessage: { _id: msg._id, content: msg.content, type: msg.type, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
+									unreadCount: mine || looking || isSystem ? c.unreadCount : (c.unreadCount || 0) + 1,
 								}
 					)
 					.sort(byLatest)
@@ -68,8 +69,25 @@ export const useChatInbox = (openChatId?: string) => {
 
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
 		applyMessage(msg, false);
+		if (msg.type === 'system') return;
 		const looking = openRef.current === msg.chat && isVisible();
 		socket?.emit(looking ? 'messages_read' : 'message_delivered', { chatId: msg.chat, messageIds: [msg._id] });
+	});
+
+	useSocketEvent<ChatSummary>('chatUpdated', (updated) => {
+		queryClient.setQueryData(['chat', updated._id], updated);
+		update((chats) => {
+			const exists = chats.some((c) => c._id === updated._id);
+			const next = exists
+				? chats.map((c) => (c._id === updated._id ? { ...c, ...updated, lastMessage: updated.lastMessage ?? c.lastMessage, unreadCount: c.unreadCount ?? 0 } : c))
+				: [{ ...updated, unreadCount: 0 }, ...chats];
+			return next.sort(byLatest);
+		});
+	});
+
+	useSocketEvent<{ chatId: string }>('chatRemoved', ({ chatId }) => {
+		queryClient.removeQueries({ queryKey: ['chat', chatId] });
+		update((chats) => chats.filter((c) => c._id !== chatId));
 	});
 
 	// ticks of my last message in a chat changed

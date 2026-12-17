@@ -1,11 +1,12 @@
 import { Loader2, MessageCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import ChatList from '~/components/ChatList';
 import { ConversationView } from '~/components/ConversationView';
 import { NewChatDialog } from '~/components/NewChatDialog';
+import { NewGroupDialog } from '~/components/NewGroupDialog';
 import { useSocketEvent } from '~/context/SocketContext';
 import { useChatInbox } from '~/hooks/useChatInbox';
 import { api } from '~/lib/api';
@@ -16,8 +17,10 @@ const TYPING_TIMEOUT_MS = 6000;
 /** The whole app after login: the chat list on the left, the open chat on the right (one at a time on a phone) */
 export const ChatsPage = () => {
 	const { chatId } = useParams();
+	const navigate = useNavigate();
 	const { chats, loading } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
+	const [showNewGroup, setShowNewGroup] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
 
 	// "typing…" in the chat list, for every chat (the open chat shows its own in the header)
@@ -27,6 +30,9 @@ export const ChatsPage = () => {
 	});
 	useSocketEvent<{ chatId: string }>('stopTyping', ({ chatId: id }) => setTyping((prev) => ({ ...prev, [id]: false })));
 	useSocketEvent<{ chat: string }>('newMessageReceived', ({ chat: id }) => setTyping((prev) => ({ ...prev, [id]: false })));
+	useSocketEvent<{ chatId: string }>('chatRemoved', ({ chatId: gone }) => {
+		if (gone === chatId) navigate('/chats');
+	});
 
 	const fromList = chats.find((c) => c._id === chatId);
 	// a link to a chat that is not in the list (yet): ask the server
@@ -38,14 +44,15 @@ export const ChatsPage = () => {
 	});
 	const chat = fromList || fetched;
 
+	const title = chat?.isGroup ? chat.name : chat?.partner?.name;
 	useEffect(() => {
-		document.title = chat?.partner?.name ? `${chat.partner.name} · Vedaz Chat` : 'Vedaz Chat';
-	}, [chat?.partner?.name]);
+		document.title = title ? `${title} · Vedaz Chat` : 'Vedaz Chat';
+	}, [title]);
 
 	return (
 		<div className='flex h-[100dvh] w-full overflow-hidden bg-white'>
 			<>
-				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} />
+				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} onNewGroup={() => setShowNewGroup(true)} />
 			</>
 
 			<main className={clsx('min-h-0 min-w-0 flex-1 flex-col', chatId ? 'fixed inset-0 z-[100] flex md:static md:z-auto' : 'hidden md:flex')}>
@@ -69,6 +76,7 @@ export const ChatsPage = () => {
 			</main>
 
 			{showNewChat && <NewChatDialog onClose={() => setShowNewChat(false)} />}
+			{showNewGroup && <NewGroupDialog onClose={() => setShowNewGroup(false)} />}
 		</div>
 	);
 };
