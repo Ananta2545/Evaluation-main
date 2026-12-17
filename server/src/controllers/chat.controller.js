@@ -6,7 +6,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { isId, requireChatFor, isGroupAdmin, requireGroupAdmin } = require('../utils/chatAccess');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { sendSystemMessage, emitMessageToChat } = require('../services/messageService');
+const { sendSystemMessage, emitMessageToChat, refreshGroupReadStatus } = require('../services/messageService');
 
 const partnerFields = 'name avatarUrl about lastSeenAt';
 const MAX_GROUP_NAME = 80;
@@ -191,6 +191,7 @@ const removeMember = asyncHandler(async (req, res) => {
 
 	if (!chat.admins.length) chat.admins = [chat.participants[0]];
 	await chat.save();
+	await refreshGroupReadStatus(chat._id);
 
 	const content = isSelf ? `${req.user.name} left the group` : `${req.user.name} removed ${target?.name || 'a member'}`;
 	const { message, dto: msgDto } = await sendSystemMessage({ chat, senderId: req.user._id, content, broadcast: false });

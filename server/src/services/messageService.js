@@ -58,6 +58,36 @@ const sendSystemMessage = async ({ chat, senderId, content, broadcast = true }) 
 	return { message, dto };
 };
 
+// Recheck current membership after either a read or a removal so overlapping changes can settle the receipt.
+const refreshGroupReadStatus = async (chatId, messageIds) => {
+	const chat = await Chat.findById(chatId, { participants: 1 }).lean();
+	if (!chat) return;
+	const filter = { chat: chatId, type: { $ne: 'system' }, status: { $ne: 'read' } };
+	if (messageIds) filter._id = { $in: messageIds };
+	const rows = await Message.find(filter, { _id: 1, sender: 1, status: 1, readBy: 1 }).lean();
+	const memberIds = chat.participants.map(String);
+	const becameRead = [];
+	const becameDelivered = [];
+	for (const row of rows) {
+		const otherIds = memberIds.filter((id) => id !== String(row.sender));
+		const readSet = new Set((row.readBy || []).map(String));
+		if (otherIds.length > 0 && otherIds.every((id) => readSet.has(id))) {
+			becameRead.push(row);
+		} else if (messageIds && row.status === 'sent') {
+			becameDelivered.push(row);
+		}
+	}
+
+	if (becameRead.length) {
+		await Message.updateMany({ _id: { $in: becameRead.map((r) => r._id) }, status: { $ne: 'read' } }, { $set: { status: 'read' } });
+		emitStatusUpdates(chatId, becameRead, 'read');
+	}
+	if (becameDelivered.length) {
+		await Message.updateMany({ _id: { $in: becameDelivered.map((r) => r._id) }, status: 'sent' }, { $set: { status: 'delivered' } });
+		emitStatusUpdates(chatId, becameDelivered, 'delivered');
+	}
+};
+
 /** Moves messages forward to `status` (never backwards) and tells their senders. Returns the ids that changed. */
 const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	const chat = await Chat.findById(chatId, { isGroup: 1, participants: 1 }).lean();
@@ -98,31 +128,8 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	if (!pending.length) return [];
 	const ids = pending.map((r) => r._id);
 	await Message.updateMany({ _id: { $in: ids } }, { $addToSet: { deliveredTo: receiverId, readBy: receiverId } });
-
-	const rows = await Message.find({ _id: { $in: ids } }, { _id: 1, sender: 1, status: 1, readBy: 1 }).lean();
-	const memberIds = chat.participants.map(String);
-	const becameRead = [];
-	const becameDelivered = [];
-
-	for (const row of rows) {
-		const otherIds = memberIds.filter((id) => id !== String(row.sender));
-		const readSet = new Set((row.readBy || []).map(String));
-		if (otherIds.length > 0 && otherIds.every((id) => readSet.has(id))) {
-			if (row.status !== 'read') becameRead.push(row);
-		} else if (row.status === 'sent') {
-			becameDelivered.push(row);
-		}
-	}
-
-	if (becameRead.length) {
-		await Message.updateMany({ _id: { $in: becameRead.map((r) => r._id) }, status: { $ne: 'read' } }, { $set: { status: 'read' } });
-		emitStatusUpdates(chatId, becameRead, 'read');
-	}
-	if (becameDelivered.length) {
-		await Message.updateMany({ _id: { $in: becameDelivered.map((r) => r._id) }, status: 'sent' }, { $set: { status: 'delivered' } });
-		emitStatusUpdates(chatId, becameDelivered, 'delivered');
-	}
+	await refreshGroupReadStatus(chatId, ids);
 	return ids.map(String);
 };
 
-module.exports = { createMessage, sendSystemMessage, advanceStatus, emitMessageToChat, isOnline };
+module.exports = { createMessage, sendSystemMessage, advanceStatus, refreshGroupReadStatus, emitMessageToChat, isOnline };

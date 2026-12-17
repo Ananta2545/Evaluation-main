@@ -92,6 +92,40 @@ test('group messages fan out, typing reaches all others, and read ticks wait for
 	assert.equal(msgs.find((m) => m._id === msgId).status, 'read');
 });
 
+test('removing the last unread member updates eligible receipts without another read', async () => {
+	const group = await t.api('POST', '/chats/group', {
+		token: ann.token,
+		body: { name: 'Receipt changes', participantIds: [bob.user._id, cat.user._id] },
+	});
+	const chatId = group.body.chat._id;
+	const sender = await t.socketFor(ann.token);
+	const send = async (message) => {
+		const ack = await new Promise((resolve) => sender.emit('newMessage', { chatId, message }, resolve));
+		assert.equal(ack.ok, true);
+	};
+	await send('Bob reads this');
+	const read = await t.api('PUT', `/messages/read/${chatId}`, { token: bob.token });
+	assert.equal(read.body.updated, 1);
+	await send('Bob has not read this');
+
+	const statuses = async () => {
+		const { body } = await t.api('GET', `/messages/${chatId}`, { token: ann.token });
+		return Object.fromEntries(body.messages.filter((message) => message.type !== 'system').map((message) => [message.content, message]));
+	};
+	const before = await statuses();
+	assert.equal(before['Bob reads this'].status, 'delivered');
+	const [update, removed] = await Promise.all([
+		t.waitFor(sender, 'messages_status'),
+		t.api('DELETE', `/chats/${chatId}/members/${cat.user._id}`, { token: ann.token }),
+	]);
+	assert.equal(removed.status, 200);
+
+	const after = await statuses();
+	assert.equal(after['Bob reads this'].status, 'read');
+	assert.equal(after['Bob has not read this'].status, 'sent');
+	assert.deepEqual(update, { chatId, messageIds: [before['Bob reads this']._id], status: 'read' });
+});
+
 test('admin controls, system messages, access checks, and admin succession on leave', async () => {
 	const groupRes = await t.api('POST', '/chats/group', {
 		token: ann.token,
