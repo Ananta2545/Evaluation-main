@@ -5,9 +5,17 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const mongoose = require('mongoose');
+const { createMessage, advanceStatus, setMessageReaction } = require('../services/messageService');
+const emojiRegex = require('emoji-regex');
 
 const MAX_LENGTH = 4000;
+
+const isSingleEmoji = (value) => {
+	if (typeof value !== 'string') return false;
+	const matches = value.match(emojiRegex());
+	return matches?.length === 1 && matches[0] === value;
+};
 
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
@@ -63,6 +71,30 @@ const setupSocket = (httpServer) => {
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
+			}
+		});
+
+		socket.on('addReaction', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try { const { chatId, messageId, emoji } = payload;
+				if (!mongoose.isValidObjectId(messageId)) {
+					return reply({ ok: false, error: 'Invalid message ID' });
+				}
+				// if (emoji !== null && !ALLOWED_REACTIONS.includes(emoji)) {
+				// 	return reply({ ok: false, error: 'Invalid reaction' });
+				// }
+				if (emoji !== null && !isSingleEmoji(emoji)) {
+					return reply({ ok: false, error: 'Invalid reaction' });
+				}
+				const chat = await findChatFor(chatId, me);
+				if (!chat) {
+					return reply({ ok: false, error: 'Chat not found' });
+				}
+				await setMessageReaction({ chat, userId: me, messageId, emoji });
+				reply({ ok: true });
+			} catch (err) {
+				console.error('[socket] addReaction failed:', err.message);
+				reply({ ok: false, error: 'Could not update reaction' });
 			}
 		});
 

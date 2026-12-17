@@ -21,5 +21,9 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "allowScripts": {
+    "mongodb-memory-server@12.0.0": true,
+    "esbuild@0.21.5": true
+  }
 }
