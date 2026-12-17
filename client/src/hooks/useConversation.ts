@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, errorMessage } from '~/lib/api';
+import { api, errorMessage, editMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { Message, MessageStatus } from '~/types';
@@ -11,7 +11,8 @@ const SEND_TIMEOUT_MS = 10_000;
 type Pending = { text: string };
 
 /**
- * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
+ * Everything about one open conversation: its messages,
+ * sending (optimistic, with retry), editing, ticks, typing.
  *
  * Sending: the message is shown at once as "sending" with an id made in the browser. The server saves it with the same
  * id and answers with `messageSent` ("sent"). No answer in 10 s -> "failed", and the retry button sends the same id again
@@ -94,6 +95,36 @@ export const useConversation = (chatId: string) => {
 		setPartnerTyping(false);
 	});
 
+	// Apply edited content without changing the message's delivery/read status.
+	const applyMessageEdit = useCallback((msg: Message) => {
+		setMessages((prev) =>
+			prev.map((m) => {
+				if (m._id !== msg._id || m.chat !== msg.chat) return m;
+
+				// Ignore an older edit if a newer edit is already present.
+				if (
+					m.editedAt &&
+					(!msg.editedAt ||
+						new Date(m.editedAt).getTime() > new Date(msg.editedAt).getTime())
+				) {
+					return m;
+				}
+
+				return {
+					...m,
+					content: msg.content,
+					editedAt: msg.editedAt,
+				};
+			})
+		);
+	}, []);
+
+	// Receive edited messages in real time.
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat !== chatId) return;
+		applyMessageEdit(msg);
+	});
+
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
@@ -105,6 +136,7 @@ export const useConversation = (chatId: string) => {
 		clearTimeout(typingTimer.current);
 		typingTimer.current = setTimeout(() => setPartnerTyping(false), 6000); // in case "stopTyping" never comes
 	});
+
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
@@ -118,7 +150,7 @@ export const useConversation = (chatId: string) => {
 		[socket, chatId, setStatus]
 	);
 
-	// Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
+	// Files and voice notes: a "Sending..." placeholder shows while they upload, then the real message replaces it
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
 	const sendFiles = useCallback(
@@ -164,6 +196,33 @@ export const useConversation = (chatId: string) => {
 		[chatId, me, socket, emitText]
 	);
 
+	// Edit an existing message and return whether the operation succeeded.
+	const edit = useCallback(
+		async (messageId: string, text: string): Promise<boolean> => {
+			const content = text.trim();
+
+			if (!content) {
+				toast.error('Message cannot be empty');
+				return false;
+			}
+
+			if (content.length > 4000) {
+				toast.error('Message cannot exceed 4000 characters');
+				return false;
+			}
+
+			try {
+				const updatedMessage = await editMessage(chatId, messageId, content);
+				applyMessageEdit(updatedMessage);
+				return true;
+			} catch (err) {
+				toast.error(errorMessage(err, 'Failed to edit message'));
+				return false;
+			}
+		},
+		[chatId, applyMessageEdit]
+	);
+
 	const retry = useCallback(
 		(id: string) => {
 			const p = pending.current.get(id);
@@ -174,9 +233,10 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
-	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
+	// "typing..." for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
+
 	const notifyTyping = useCallback(() => {
 		const now = Date.now();
 		if (now - lastTypingSent.current > 2500) {
@@ -189,7 +249,19 @@ export const useConversation = (chatId: string) => {
 			socket?.emit('stopTyping', { chatId });
 		}, 2000);
 	}, [socket, chatId]);
+
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return {
+		messages,
+		uploads,
+		loading,
+		error,
+		partnerTyping,
+		send,
+		edit,
+		sendFiles,
+		retry,
+		notifyTyping,
+	};
 };
