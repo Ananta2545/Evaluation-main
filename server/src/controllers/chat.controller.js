@@ -4,28 +4,16 @@ const Message = require('../models/message.model');
 const User = require('../models/user.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { isId, requireChatFor, otherParticipant } = require('../utils/chatAccess');
-const { isOnline } = require('../socket/realtime');
-
-const partnerFields = 'name avatarUrl about lastSeenAt';
-
-const withPartner = (chat, viewerId, extra = {}) => {
-	const partner = chat.participants.find((p) => String(p._id) !== String(viewerId));
-	return {
-		_id: String(chat._id),
-		partner: partner ? { ...partner.toJSON(), online: isOnline(partner._id) } : null,
-		lastActivityAt: chat.lastActivityAt,
-		createdAt: chat.createdAt,
-		...extra,
-	};
-};
+const { isId, requireChatFor } = require('../utils/chatAccess');
+const { requireKeys } = require('../utils/keyAccess');
+const { MEMBER_FIELDS, toChatDto } = require('../utils/chatDto');
 
 // POST /api/chats { userId }: opens the chat with that person, creating it the first time
 const accessChat = asyncHandler(async (req, res) => {
 	const { userId } = req.body;
 	if (!isId(userId)) throw new HttpError(400, 'A valid user id is required');
 	if (String(userId) === String(req.user._id)) throw new HttpError(400, "You can't chat with yourself");
-	if (!(await User.exists({ _id: userId }))) throw new HttpError(404, 'User not found');
+	await requireKeys([req.user._id, userId]);
 
 	const pairKey = Chat.makePairKey(req.user._id, userId);
 	let created = false;
@@ -39,35 +27,51 @@ const accessChat = asyncHandler(async (req, res) => {
 			chat = await Chat.findOne({ pairKey });
 		}
 	}
-	await chat.populate('participants', partnerFields);
-	res.status(created ? 201 : 200).json({ success: true, chat: withPartner(chat, req.user._id) });
+	await chat.populate('participants', MEMBER_FIELDS);
+	res.status(created ? 201 : 200).json({ success: true, chat: toChatDto(chat, req.user._id) });
 });
 
 // GET /api/chats: my chats, newest activity first, each with its last message and how many messages I haven't read
 const listChats = asyncHandler(async (req, res) => {
 	const me = new mongoose.Types.ObjectId(String(req.user._id));
-	const chats = await Chat.find({ participants: me }).sort({ lastActivityAt: -1 }).populate('participants', partnerFields);
+	const chats = await Chat.find({ participants: me }).sort({ lastActivityAt: -1 }).populate('participants', MEMBER_FIELDS);
 	if (!chats.length) return res.json({ success: true, chats: [] });
 
 	const chatIds = chats.map((c) => c._id);
+	const directIds = chats.filter((c) => !c.isGroup).map((c) => c._id);
+	const groupIds = chats.filter((c) => c.isGroup).map((c) => c._id);
 	const [latest, unread] = await Promise.all([
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds } } },
+			// in a group only what I was part of: my own messages and the ones sent to me
+			{ $match: { chat: { $in: chatIds }, $or: [{ chat: { $in: directIds } }, { sender: me }, { recipients: me }] } },
 			{ $sort: { createdAt: -1 } },
 			{
 				$group: {
 					_id: '$chat',
 					content: { $first: '$content' },
+					enc: { $first: '$enc' },
 					hasAttachments: { $first: { $gt: [{ $size: { $ifNull: ['$attachments', []] } }, 0] } },
 					messageId: { $first: '$_id' },
-				senderId: { $first: '$sender' },
+					senderId: { $first: '$sender' },
+					type: { $first: '$type' },
 					status: { $first: '$status' },
 					createdAt: { $first: '$createdAt' },
 				},
 			},
 		]),
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' } } },
+			// unread: text from other people that I haven't read. One-to-one: the message's status; group: my own tick.
+			{
+				$match: {
+					chat: { $in: chatIds },
+					sender: { $ne: me },
+					type: 'text',
+					$or: [
+						{ chat: { $in: directIds }, status: { $ne: 'read' } },
+						{ chat: { $in: groupIds }, recipients: me, readBy: { $ne: me } },
+					],
+				},
+			},
 			{ $group: { _id: '$chat', count: { $sum: 1 } } },
 		]),
 	]);
@@ -78,9 +82,9 @@ const listChats = asyncHandler(async (req, res) => {
 		success: true,
 		chats: chats.map((chat) => {
 			const last = latestBy.get(String(chat._id));
-			return withPartner(chat, me, {
+			return toChatDto(chat, me, {
 				lastMessage: last
-					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
+					? { _id: String(last.messageId), type: last.type, content: last.content, enc: last.enc || null, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
 					: null,
 				unreadCount: unreadBy.get(String(chat._id)) || 0,
 			});
@@ -91,8 +95,8 @@ const listChats = asyncHandler(async (req, res) => {
 // GET /api/chats/:chatId
 const getChat = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.params.chatId, req.user._id);
-	await chat.populate('participants', partnerFields);
-	res.json({ success: true, chat: withPartner(chat, req.user._id) });
+	await chat.populate('participants', MEMBER_FIELDS);
+	res.json({ success: true, chat: toChatDto(chat, req.user._id) });
 });
 
-module.exports = { accessChat, listChats, getChat, otherParticipant };
+module.exports = { accessChat, listChats, getChat };

@@ -1,32 +1,44 @@
 import { Loader2, MessageCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import ChatList from '~/components/ChatList';
 import { ConversationView } from '~/components/ConversationView';
 import { NewChatDialog } from '~/components/NewChatDialog';
+import { NewGroupDialog } from '~/components/NewGroupDialog';
 import { useSocketEvent } from '~/context/SocketContext';
 import { useChatInbox } from '~/hooks/useChatInbox';
 import { api } from '~/lib/api';
 import type { ChatSummary } from '~/types';
+import { chatTitle } from '~/utils/chats';
 
 const TYPING_TIMEOUT_MS = 6000;
 
 /** The whole app after login: the chat list on the left, the open chat on the right (one at a time on a phone) */
 export const ChatsPage = () => {
 	const { chatId } = useParams();
+	const navigate = useNavigate();
 	const { chats, loading } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
-	const [typing, setTyping] = useState<Record<string, boolean>>({});
+	const [showNewGroup, setShowNewGroup] = useState(false);
+	const [typing, setTyping] = useState<Record<string, string | undefined>>({});
 
 	// "typing…" in the chat list, for every chat (the open chat shows its own in the header)
-	useSocketEvent<{ chatId: string }>('typing', ({ chatId: id }) => {
-		setTyping((prev) => ({ ...prev, [id]: true }));
-		setTimeout(() => setTyping((prev) => ({ ...prev, [id]: false })), TYPING_TIMEOUT_MS);
+	useSocketEvent<{ chatId: string; senderId: string }>('typing', ({ chatId: id, senderId }) => {
+		setTyping((prev) => ({ ...prev, [id]: senderId }));
+		setTimeout(() => setTyping((prev) => (prev[id] === senderId ? { ...prev, [id]: undefined } : prev)), TYPING_TIMEOUT_MS);
 	});
-	useSocketEvent<{ chatId: string }>('stopTyping', ({ chatId: id }) => setTyping((prev) => ({ ...prev, [id]: false })));
-	useSocketEvent<{ chat: string }>('newMessageReceived', ({ chat: id }) => setTyping((prev) => ({ ...prev, [id]: false })));
+	useSocketEvent<{ chatId: string }>('stopTyping', ({ chatId: id }) => setTyping((prev) => ({ ...prev, [id]: undefined })));
+	useSocketEvent<{ chat: string }>('newMessageReceived', ({ chat: id }) => setTyping((prev) => ({ ...prev, [id]: undefined })));
+
+	// removed from the group I have open: leave it
+	useSocketEvent<{ chatId: string }>('removedFromChat', ({ chatId: id }) => {
+		if (id !== chatId) return;
+		toast.info('You are no longer in this group');
+		navigate('/chats');
+	});
 
 	const fromList = chats.find((c) => c._id === chatId);
 	// a link to a chat that is not in the list (yet): ask the server
@@ -39,13 +51,13 @@ export const ChatsPage = () => {
 	const chat = fromList || fetched;
 
 	useEffect(() => {
-		document.title = chat?.partner?.name ? `${chat.partner.name} · Vedaz Chat` : 'Vedaz Chat';
-	}, [chat?.partner?.name]);
+		document.title = chat ? `${chatTitle(chat)} · Vedaz Chat` : 'Vedaz Chat';
+	}, [chat && chatTitle(chat)]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	return (
 		<div className='flex h-[100dvh] w-full overflow-hidden bg-white'>
 			<>
-				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} />
+				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} onNewGroup={() => setShowNewGroup(true)} />
 			</>
 
 			<main className={clsx('min-h-0 min-w-0 flex-1 flex-col', chatId ? 'fixed inset-0 z-[100] flex md:static md:z-auto' : 'hidden md:flex')}>
@@ -69,6 +81,7 @@ export const ChatsPage = () => {
 			</main>
 
 			{showNewChat && <NewChatDialog onClose={() => setShowNewChat(false)} />}
+			{showNewGroup && <NewGroupDialog onClose={() => setShowNewGroup(false)} />}
 		</div>
 	);
 };

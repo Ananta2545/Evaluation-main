@@ -24,7 +24,10 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
-	type?: 'text';
+	/** `system` is a notice about the chat itself ("Ann added Bob"): no sender bubble, no ticks */
+	type?: 'text' | 'system';
+	/** the text, encrypted: `content` of a text message is empty (see crypto/e2ee.ts) */
+	enc?: Envelope | null;
 	status: MessageStatus;
 	createdAt: string;
 }
@@ -35,6 +38,8 @@ export interface Partner extends User {
 
 export interface LastMessage {
 	_id?: string;
+	type?: 'text' | 'system';
+	enc?: Envelope | null;
 	content: string;
 	hasAttachments: boolean;
 	senderId: string;
@@ -42,9 +47,26 @@ export interface LastMessage {
 	createdAt: string;
 }
 
+/** An encrypted text: AES-GCM under the chat key of that epoch */
+export interface Envelope {
+	epoch: number;
+	iv: string;
+	ct: string;
+}
+
 export interface ChatSummary {
+	/** the chat's current key epoch, and whether a new key must be made before anybody can send */
+	keyEpoch?: number;
+	needsRotation?: boolean;
 	_id: string;
+	isGroup?: boolean;
+	/** one-to-one: the other person. Group: null */
 	partner: Partner | null;
+	/** groups only */
+	name?: string;
+	members?: User[];
+	/** groups only: ids of the admins */
+	admins?: string[];
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;

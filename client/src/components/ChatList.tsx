@@ -1,10 +1,15 @@
-import { CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
+import { CheckCheck, LogOut, MessageSquarePlus, Search, Users } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { formatListTime } from '~/utils/format';
+import { KeyBackupBanner } from '~/components/KeyBackupBanner';
+import { LogoutDialog } from '~/components/LogoutDialog';
+import { useDecrypted } from '~/context/E2EEContext';
+import type { LastMessage } from '~/types';
+import { chatTitle } from '~/utils/chats';
 import { previewOf } from '~/utils/messages';
 
 type Filter = 'all' | 'unread';
@@ -12,12 +17,25 @@ type Filter = 'all' | 'unread';
 interface ChatListProps {
 	chats: ChatSummary[];
 	loading: boolean;
-	/** chats whose partner is typing right now */
-	typing?: Record<string, boolean>;
+	/** chats where somebody is typing right now: chat id -> id of the person typing */
+	typing?: Record<string, string | undefined>;
 	onNewChat: () => void;
+	onNewGroup: () => void;
 }
 
-const TypingText = () => <span className='font-medium text-green-600'>typing…</span>;
+const TypingText = ({ who }: { who?: string }) => <span className='font-medium text-green-600'>{who ? `${who} is typing…` : 'typing…'}</span>;
+
+// The last message of a chat, opened (it is stored encrypted)
+const PreviewText = ({ chatId, last }: { chatId: string; last: LastMessage }) => {
+	const { text, locked, pending } = useDecrypted(chatId, { _id: last._id, sender: last.senderId, enc: last.enc, content: last.content });
+	return <>{locked ? '🔒 Message locked' : pending ? '…' : previewOf(text, last.hasAttachments)}</>;
+};
+
+const GroupAvatar = () => (
+	<span className='flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-purple-100 text-[#641368]' aria-hidden>
+		<Users size={24} />
+	</span>
+);
 
 const UnreadBadge = ({ count }: { count?: number }) =>
 	count ? (
@@ -69,10 +87,11 @@ const Row = ({
 
 let savedListScrollTop = 0;
 
-const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => {
+const ChatList = ({ chats, loading, typing = {}, onNewChat, onNewGroup }: ChatListProps) => {
 	const navigate = useNavigate();
 	const { chatId } = useParams();
-	const { logout } = useAuth();
+	const { user } = useAuth();
+	const [loggingOut, setLoggingOut] = useState(false);
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<Filter>('all');
 	const listRef = useRef<HTMLDivElement>(null);
@@ -83,7 +102,7 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 	const unreadChats = chats.filter((c) => c.unreadCount).length;
 	const q = query.trim().toLowerCase();
 	const shown = useMemo(
-		() => chats.filter((c) => (!q || (c.partner?.name || '').toLowerCase().includes(q)) && (filter === 'all' || !!c.unreadCount)),
+		() => chats.filter((c) => (!q || chatTitle(c).toLowerCase().includes(q)) && (filter === 'all' || !!c.unreadCount)),
 		[chats, q, filter]
 	);
 	const filters: { id: Filter; label: string; count?: number }[] = [
@@ -98,10 +117,16 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 				<button type='button' aria-label='New chat' title='New chat' onClick={onNewChat} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<MessageSquarePlus size={22} />
 				</button>
-				<button type='button' aria-label='Log out' title='Log out' onClick={logout} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
+				<button type='button' aria-label='New group' title='New group' onClick={onNewGroup} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
+					<Users size={22} />
+				</button>
+				<button type='button' aria-label='Log out' title='Log out' onClick={() => setLoggingOut(true)} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<LogOut size={20} />
 				</button>
 			</div>
+
+			<KeyBackupBanner />
+			{loggingOut && <LogoutDialog onClose={() => setLoggingOut(false)} />}
 
 			<div className='px-3 pb-2'>
 				<label className='flex h-10 items-center gap-3 rounded-full bg-gray-100 px-4 text-gray-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-purple-200'>
@@ -144,21 +169,25 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 					: shown.map((chat) => {
 							const last = chat.lastMessage;
 							const unread = chat.unreadCount || 0;
-							const mine = !!last && last.senderId !== chat.partner?._id;
+							const mine = !!last && last.senderId === user?._id;
+							const system = last?.type === 'system';
+							// in a group, say who wrote the last message
+							const author = chat.isGroup && last && !mine && !system ? chat.members?.find((m) => m._id === last.senderId)?.name.split(' ')[0] : undefined;
+							const typer = typing[chat._id] ? (chat.isGroup ? chat.members?.find((m) => m._id === typing[chat._id])?.name.split(' ')[0] : undefined) : undefined;
 							return (
 								<Row
 									key={chat._id}
 									active={chatId === chat._id}
-									avatar={<Avatar src={chat.partner?.avatarUrl} alt={chat.partner?.name || 'User'} />}
-									title={chat.partner?.name || 'Deleted user'}
+									avatar={chat.isGroup ? <GroupAvatar /> : <Avatar src={chat.partner?.avatarUrl} alt={chat.partner?.name || 'User'} />}
+									title={chatTitle(chat)}
 									time={<span className={unread ? 'font-semibold text-[#641368]' : ''}>{formatListTime(last?.createdAt || chat.lastActivityAt)}</span>}
 									subtitle={
 										typing[chat._id] ? (
-											<TypingText />
+											<TypingText who={typer} />
 										) : (
 											<>
-												{mine && last && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
-												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''}`}>{last ? previewOf(last.content, last.hasAttachments) : 'No messages yet'}</span>
+												{mine && last && !system && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
+												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''} ${system ? 'italic' : ''}`}>{author ? `${author}: ` : ''}{last ? <PreviewText chatId={chat._id} last={last} /> : 'No messages yet'}</span>
 											</>
 										)
 									}

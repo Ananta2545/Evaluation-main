@@ -37,10 +37,12 @@ test('a text message reaches the receiver live, with sent -> delivered -> read t
 
 	const received = t.waitFor(b, 'newMessageReceived');
 	const sent = t.waitFor(a, 'messageSent');
-	a.emit('newMessage', { chatId, message: '  hello Bob  ', _id: id });
+	const ack = ann.client.send(a, chatId, '  hello Bob  ', id);
 	const [got, echoed] = await Promise.all([received, sent]);
+	assert.equal((await ack).ok, true);
 	assert.equal(got._id, id);
-	assert.equal(got.content, 'hello Bob');
+	assert.equal(got.content, ''); // the server holds only ciphertext...
+	assert.equal(await bob.client.read(chatId, got), 'hello Bob'); // ...which Bob's app opens (and trims what Ann typed)
 	assert.equal(got.sender, ann.user._id);
 	assert.equal(echoed._id, id);
 
@@ -62,21 +64,25 @@ test('a text message reaches the receiver live, with sent -> delivered -> read t
 test('sending the same message id twice stores it once', async () => {
 	const a = await t.socketFor(ann.token);
 	const id = '65f000000000000000000002';
-	const ack1 = await new Promise((r) => a.emit('newMessage', { chatId, message: 'twice', _id: id }, r));
-	const ack2 = await new Promise((r) => a.emit('newMessage', { chatId, message: 'twice', _id: id }, r));
+	const ack1 = await ann.client.send(a, chatId, 'twice', id);
+	const ack2 = await ann.client.send(a, chatId, 'twice', id);
 	assert.equal(ack1.ok && ack2.ok, true);
 	const { body } = await t.api('GET', `/messages/${chatId}`, { token: ann.token });
 	assert.equal(body.messages.filter((m) => m._id === id).length, 1);
 });
 
-test('empty, over-long and outsider messages are refused', async () => {
+test('plaintext, empty, over-long and outsider messages are refused', async () => {
 	const c = await t.socketFor(cat.token);
-	const empty = await new Promise((r) => c.emit('newMessage', { chatId, message: '   ' }, r));
-	assert.equal(empty.ok, false);
-	const outsider = await new Promise((r) => c.emit('newMessage', { chatId, message: 'let me in' }, r));
+	const emit = (payload) => new Promise((r) => c.emit('newMessage', { chatId, ...payload }, r));
+	const envelope = (bytes) => ({ epoch: 1, iv: Buffer.alloc(12).toString('base64'), ct: Buffer.alloc(bytes).toString('base64') });
+	assert.equal((await emit({ message: 'plain text' })).code, 'PLAINTEXT');
+	assert.equal((await emit({})).ok, false);
+	assert.equal((await emit({ enc: envelope(16) })).ok, false); // nothing but the tag: an empty message
+	assert.equal((await emit({ enc: envelope(16 * 1000 + 17) })).ok, false); // longer than 4000 characters can be
+	assert.equal((await emit({ enc: { ...envelope(40), iv: 'AAAA' } })).ok, false); // malformed
+	const outsider = await emit({ enc: envelope(40) }); // well formed, but Cat is not in this chat
 	assert.equal(outsider.ok, false);
-	const long = await new Promise((r) => c.emit('newMessage', { chatId, message: 'x'.repeat(4001) }, r));
-	assert.equal(long.ok, false);
+	assert.equal(outsider.error, 'Chat not found');
 });
 
 test('an outsider cannot read a chat or its messages', async () => {
@@ -89,7 +95,7 @@ test('chat list shows the last message and the unread count; marking read clears
 	let list = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
 	assert.equal(list.length, 1);
 	assert.equal(list[0].partner._id, ann.user._id);
-	assert.equal(list[0].lastMessage.content, 'twice');
+	assert.equal(await bob.client.read(chatId, list[0].lastMessage), 'twice');
 	assert.equal(list[0].unreadCount, 1); // "twice" arrived; "hello Bob" was read
 	await t.api('PUT', `/messages/read/${chatId}`, { token: bob.token });
 	list = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
@@ -98,12 +104,12 @@ test('chat list shows the last message and the unread count; marking read clears
 
 test('messages come in pages, oldest first, with a "before" cursor', async () => {
 	const a = await t.socketFor(ann.token);
-	for (let i = 1; i <= 5; i++) await new Promise((r) => a.emit('newMessage', { chatId, message: `m${i}` }, r));
+	for (let i = 1; i <= 5; i++) await ann.client.send(a, chatId, `m${i}`);
 	const page1 = (await t.api('GET', `/messages/${chatId}?limit=3`, { token: ann.token })).body;
-	assert.deepEqual(page1.messages.map((m) => m.content), ['m3', 'm4', 'm5']);
+	assert.deepEqual(await Promise.all(page1.messages.map((m) => ann.client.read(chatId, m))), ['m3', 'm4', 'm5']);
 	assert.equal(page1.hasMore, true);
 	const page2 = (await t.api('GET', `/messages/${chatId}?limit=3&before=${page1.messages[0]._id}`, { token: ann.token })).body;
-	assert.deepEqual(page2.messages.map((m) => m.content), ['twice', 'm1', 'm2']);
+	assert.deepEqual(await Promise.all(page2.messages.map((m) => ann.client.read(chatId, m))), ['twice', 'm1', 'm2']);
 });
 
 test('typing is passed to the other person only', async () => {

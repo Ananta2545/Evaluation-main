@@ -1,9 +1,12 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Users } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
+import { ChatKeyBanner, SecurityCodeDialog } from '~/components/ChatKeyBanner';
+import { GroupInfoDialog } from '~/components/GroupInfoDialog';
+import { useChatKeys, useDecrypted } from '~/context/E2EEContext';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
@@ -14,19 +17,28 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
+import { chatTitle, memberLine } from '~/utils/chats';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
+/** The text of a bubble: opened here, because the server only has it encrypted */
+const MessageText = ({ chatId, msg }: { chatId: string; msg: Message }) => {
+	const { text, locked, pending } = useDecrypted(chatId, msg);
+	if (locked) return <p className='text-sm italic text-gray-500'>🔒 This message can't be opened on this device</p>;
+	if (pending) return <span className='my-1 block h-4 w-16 animate-pulse rounded bg-black/10' aria-label='Decrypting' />;
+	return text ? <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={text.trim()} /> : null;
+};
+
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, typingIds, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -36,6 +48,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+	const [showInfo, setShowInfo] = useState(false);
+	const [showCodes, setShowCodes] = useState(false);
+	const keys = useChatKeys(chat._id);
+	// "Ann is typing", "Ann and Bob are typing", "3 people are typing": by first name, in a group
+	const nameOf = (id: string) => chat.members?.find((m) => m._id === id)?.name.split(' ')[0] || 'Someone';
+	const typers = typingIds.map(nameOf);
+	const typingText = !typers.length ? '' : chat.isGroup ? (typers.length === 1 ? `${typers[0]} is typing` : typers.length === 2 ? `${typers[0]} and ${typers[1]} are typing` : `${typers.length} people are typing`) : `${partner?.name || 'User'} is typing`;
+	const partnerTyping = typingIds.length > 0;
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -224,21 +244,38 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						<MdArrowBack size={24} />
 					</Button>
 					<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
-						<img
-							className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
-							src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
-							onError={(e) => {
-								e.currentTarget.src = personPic;
-							}}
-							alt='profile'
-						/>
-						<div className='flex min-w-0 flex-1 flex-col'>
-							<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
-							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
-						</div>
+						{chat.isGroup ? (
+							<button type='button' onClick={() => setShowInfo(true)} aria-label='Group info' className='flex min-w-0 flex-1 items-center gap-3 text-left'>
+								<span className='flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-purple-100 text-[#641368]'>
+									<Users size={20} />
+								</span>
+								<span className='flex min-w-0 flex-1 flex-col'>
+									<span className='truncate font-semibold text-gray-900'>{chatTitle(chat)}</span>
+									<span className='h-4 truncate text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>{typingText}…</span> : memberLine(chat, user?._id)}</span>
+								</span>
+							</button>
+						) : (
+							<>
+								<img
+									className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
+									src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
+									onError={(e) => {
+										e.currentTarget.src = personPic;
+									}}
+									alt='profile'
+								/>
+								<div className='flex min-w-0 flex-1 flex-col'>
+									<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
+									<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+								</div>
+							</>
+						)}
 					</div>
 				</div>
 			</div>
+
+			<ChatKeyBanner chat={chat} keys={keys} onShowCodes={() => setShowCodes(true)} />
+			{showCodes && <SecurityCodeDialog chat={chat} fingerprints={keys.fingerprints} onClose={() => setShowCodes(false)} />}
 
 			<div
 				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
@@ -277,9 +314,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							</div>
 						)}
 						{messages.map((msg, msgIndex, list) => {
+							// a notice about the chat ("Ann added Bob"): centered, no bubble, no ticks
+							if (msg.type === 'system')
+								return (
+									<div className='flex justify-center' key={msg._id}>
+										<p className='max-w-[85%] rounded-lg bg-purple-100/70 px-3 py-1 text-center text-xs text-gray-600'>{msg.content}</p>
+									</div>
+								);
 							const isUserMessage = msg.sender === user?._id;
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
-							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
+							// in a group, bubbles of different people are not one run; the name shows above the first of a run
+							const continuesGroup = !!prevMsg && prevMsg.type !== 'system' && (chat.isGroup ? prevMsg.sender === msg.sender : (prevMsg.sender === user?._id) === isUserMessage);
 							const showTail = !continuesGroup;
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
@@ -301,13 +346,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
 												</svg>
 											))}
+										{chat.isGroup && !isUserMessage && !continuesGroup && <p className='mb-0.5 text-xs font-semibold capitalize text-[#641368]'>{chat.members?.find((m) => m._id === msg.sender)?.name || 'Former member'}</p>}
 										{msg.attachments?.map((attachment, index) => (
 											<div className='mb-2 max-w-[100%]' key={index}>
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
 											</div>
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										<MessageText chatId={chat._id} msg={msg} />
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
@@ -353,7 +399,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				<div className='bg-transparent px-3 py-1.5 sm:px-4'>
 					<div className='flex w-full items-center justify-start'>
 						<div className='flex items-center gap-2 rounded-full border border-purple-200 bg-white/90 px-3.5 py-1.5 shadow-sm backdrop-blur-sm'>
-							<span className='text-xs font-medium text-purple-700'>{partner?.name || 'User'} is typing</span>
+							<span className='text-xs font-medium text-purple-700'>{typingText}</span>
 							<div className='flex items-center gap-1'>
 								<span className='h-1.5 w-1.5 animate-bounce rounded-full bg-purple-600' style={{ animationDelay: '0ms' }} />
 								<span className='h-1.5 w-1.5 animate-bounce rounded-full bg-purple-600' style={{ animationDelay: '150ms' }} />
@@ -388,7 +434,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				<ChatComposer
 					textareaRef={messageInputRef}
 					placeholder='Type a message'
-					disabled={!partner}
+					disabled={(!partner && !chat.isGroup) || keys.status === 'blocked'}
 					value={newMessage}
 					onChange={(e) => {
 						setNewMessage(e.target.value);
@@ -452,6 +498,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			{showInfo && <GroupInfoDialog chat={chat} onClose={() => setShowInfo(false)} />}
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>

@@ -3,23 +3,25 @@ const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
-const { findChatFor, otherParticipant } = require('../utils/chatAccess');
-const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
+const { findChatFor, othersOf } = require('../utils/chatAccess');
+const { setIO, userRoom, emitToUser, emitToUsers, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
-const MAX_LENGTH = 4000;
+const e2ee = require('../utils/e2eeFormat');
 
+// Everyone who shares a chat with this person (the partner of each one-to-one chat, the other members of each group)
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
-	return chats.map((c) => String(c.participants.find((p) => String(p) !== String(userId))));
+	return [...new Set(chats.flatMap((c) => othersOf(c, userId)))];
 };
 
 /**
  * Socket events (client -> server)
- *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *   newMessage { chatId, enc, _id }         send a text message, encrypted by the sender's app: enc = { epoch, iv, ct };
+ *                                           `_id` is made up by the sender's app. Plaintext is refused.
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
- *   typing { chatId } / stopTyping { chatId }
+ *   typing { chatId } / stopTyping { chatId }   (sent to every other member of the chat)
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
@@ -52,13 +54,20 @@ const setupSocket = (httpServer) => {
 		socket.on('newMessage', async (payload = {}, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
-				const content = String(payload.message ?? '').trim();
-				if (!content) return reply({ ok: false, error: 'Message is empty' });
-				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
+				// The server stores ciphertext only: a plaintext message is refused, and the envelope must use the chat's current key
+				if (payload.message !== undefined) return reply({ ok: false, error: 'Messages must be encrypted', code: 'PLAINTEXT' });
+				let enc;
+				try {
+					enc = e2ee.envelope(payload.enc);
+				} catch (err) {
+					return reply({ ok: false, error: err.message });
+				}
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				if (chat.needsRotation) return reply({ ok: false, error: 'The chat key must be renewed first', code: 'KEY_ROTATION_REQUIRED' });
+				if (enc.epoch !== chat.keyEpoch) return reply({ ok: false, error: 'The chat key has changed', code: 'KEY_EPOCH_MISMATCH' });
 				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+				await createMessage({ chat, senderId: me, id: payload._id, enc });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
@@ -70,7 +79,7 @@ const setupSocket = (httpServer) => {
 			try {
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat || !Array.isArray(payload.messageIds) || !payload.messageIds.length) return;
-				await advanceStatus({ chatId: chat._id, receiverId: me, messageIds: payload.messageIds.slice(0, 500), status });
+				await advanceStatus({ chat, receiverId: me, messageIds: payload.messageIds.slice(0, 500), status });
 			} catch (err) {
 				console.error(`[socket] ${status} failed:`, err.message);
 			}
@@ -81,7 +90,7 @@ const setupSocket = (httpServer) => {
 		const typingHandler = (event) => async ({ chatId } = {}) => {
 			try {
 				const chat = await findChatFor(chatId, me);
-				if (chat) emitToUser(otherParticipant(chat, me), event, { chatId: String(chat._id), senderId: me });
+				if (chat) emitToUsers(othersOf(chat, me), event, { chatId: String(chat._id), senderId: me });
 			} catch {
 				/* typing is best effort */
 			}
@@ -109,8 +118,8 @@ const setupSocket = (httpServer) => {
 				socket.emit('onlineUsers', partners.filter(isOnline));
 
 				// Messages that arrived while I was offline are now delivered
-				const chats = await Chat.find({ participants: me }, { _id: 1 }).lean();
-				for (const chat of chats) await advanceStatus({ chatId: chat._id, receiverId: me, status: 'delivered' });
+				const chats = await Chat.find({ participants: me }, { participants: 1 }).lean();
+				for (const chat of chats) await advanceStatus({ chat, receiverId: me, status: 'delivered' });
 			} catch (err) {
 				console.error('[socket] connect setup failed:', err.message);
 			}
