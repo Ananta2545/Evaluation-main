@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageReaction, MessageReactionUpdate, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -25,6 +25,7 @@ export const useConversation = (chatId: string) => {
 	const [error, setError] = useState<string | null>(null);
 	const [partnerTyping, setPartnerTyping] = useState(false);
 	const pending = useRef(new Map<string, Pending>());
+	const reactionSeq = useRef(new Map<string, number>());
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
@@ -97,6 +98,11 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
+	});
+
+	useSocketEvent<MessageReactionUpdate>('messageReaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
 	});
 
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
@@ -174,6 +180,58 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	const reactToMessage = useCallback(
+		async (messageId: string, emoji: string) => {
+			const target = messagesRef.current.find((m) => m._id === messageId);
+			if (!target || target.status === 'sending' || target.status === 'failed') return;
+
+			const previous = target.reactions ?? [];
+			const currentMine = previous.find((r) => r.user === me)?.emoji ?? null;
+			const nextEmoji = currentMine === emoji ? null : emoji;
+			const optimistic: MessageReaction[] = nextEmoji
+				? [...previous.filter((r) => r.user !== me), { user: me, emoji: nextEmoji }]
+				: previous.filter((r) => r.user !== me);
+
+			const seq = (reactionSeq.current.get(messageId) ?? 0) + 1;
+			reactionSeq.current.set(messageId, seq);
+
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: optimistic } : m)));
+
+			const applyAuthoritative = (reactions: MessageReaction[]) => {
+				if (reactionSeq.current.get(messageId) !== seq) return;
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions } : m)));
+			};
+			const rollback = (msg: string) => {
+				if (reactionSeq.current.get(messageId) !== seq) return;
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: previous } : m)));
+				toast.error(msg);
+			};
+
+			if (socket?.connected) {
+				socket.timeout(5000).emit(
+					'messageReaction',
+					{ chatId, messageId, emoji: nextEmoji },
+					(err: Error | null, res?: { ok: boolean; reactions?: MessageReaction[]; error?: string }) => {
+						if (err || !res?.ok) {
+							rollback(res?.error || 'Could not update reaction');
+							return;
+						}
+						if (res.reactions) applyAuthoritative(res.reactions);
+					}
+				);
+				return;
+			}
+
+			try {
+				const { data } = await api.put(`/messages/${messageId}/reaction`, { emoji: nextEmoji });
+				if (data.reactions) applyAuthoritative(data.reactions);
+			} catch (err) {
+				rollback(errorMessage(err, 'Could not update reaction'));
+			}
+		},
+		[chatId, me, socket]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +249,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, reactToMessage, notifyTyping };
 };
