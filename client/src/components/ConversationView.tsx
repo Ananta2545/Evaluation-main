@@ -26,9 +26,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const {
+		messages,
+		uploads,
+		loading,
+		error,
+		partnerTyping,
+		send,
+		sendFiles,
+		retry,
+		notifyTyping,
+		loadOlder,
+		loadingOlder,
+		hasMore,
+	} = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const pendingScrollRestore = useRef<{
+		oldestId: string;
+		scrollHeight: number;
+		scrollTop: number;
+		messageCount: number;
+	} | null>(null);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -37,13 +56,51 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	// Preserve the reader's position when older messages are prepended.
+	// Otherwise, follow new messages when the reader is already near the bottom.
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
+
+		const pending = pendingScrollRestore.current;
+
+		if (
+			pending &&
+			messages.length > pending.messageCount &&
+			messages[0]?._id !== pending.oldestId
+		) {
+			el.scrollTop =
+				pending.scrollTop + (el.scrollHeight - pending.scrollHeight);
+			pendingScrollRestore.current = null;
+			return;
+		}
+
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
+		if (stickToBottom.current || last?.sender === user?._id) {
+			el.scrollTop = el.scrollHeight;
+		}
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+	const handleLoadOlder = async () => {
+		const el = bottomRef.current;
+
+		if (!el || loadingOlder || !hasMore || messages.length === 0) {
+			return;
+		}
+
+		pendingScrollRestore.current = {
+			oldestId: messages[0]._id,
+			scrollHeight: el.scrollHeight,
+			scrollTop: el.scrollTop,
+			messageCount: messages.length,
+		};
+
+		const loaded = await loadOlder();
+
+		if (!loaded) {
+			pendingScrollRestore.current = null;
+		}
+	};
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -270,6 +327,24 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 				{!loading ? (
 					<>
+						{hasMore && messages.length > 0 && (
+							<div className='flex justify-center'>
+								<Button
+									type='button'
+									variant='outline'
+									disabled={loadingOlder}
+									onClick={handleLoadOlder}
+									className='gap-2'
+								>
+									{loadingOlder && (
+										<LoaderCircle className='h-4 w-4 animate-spin' />
+									)}
+									{loadingOlder
+										? 'Loading older messages...'
+										: 'Load older messages'}
+								</Button>
+							</div>
+						)}
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
 						{!error && messages.length === 0 && uploads.length === 0 && (
 							<div className='flex justify-center'>
