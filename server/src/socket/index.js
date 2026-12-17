@@ -7,7 +7,7 @@ const { findChatFor, othersOf } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, emitToUsers, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
-const MAX_LENGTH = 4000;
+const e2ee = require('../utils/e2eeFormat');
 
 // Everyone who shares a chat with this person (the partner of each one-to-one chat, the other members of each group)
 const partnerIdsOf = async (userId) => {
@@ -17,7 +17,8 @@ const partnerIdsOf = async (userId) => {
 
 /**
  * Socket events (client -> server)
- *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *   newMessage { chatId, enc, _id }         send a text message, encrypted by the sender's app: enc = { epoch, iv, ct };
+ *                                           `_id` is made up by the sender's app. Plaintext is refused.
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }   (sent to every other member of the chat)
@@ -53,13 +54,20 @@ const setupSocket = (httpServer) => {
 		socket.on('newMessage', async (payload = {}, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
-				const content = String(payload.message ?? '').trim();
-				if (!content) return reply({ ok: false, error: 'Message is empty' });
-				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
+				// The server stores ciphertext only: a plaintext message is refused, and the envelope must use the chat's current key
+				if (payload.message !== undefined) return reply({ ok: false, error: 'Messages must be encrypted', code: 'PLAINTEXT' });
+				let enc;
+				try {
+					enc = e2ee.envelope(payload.enc);
+				} catch (err) {
+					return reply({ ok: false, error: err.message });
+				}
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				if (chat.needsRotation) return reply({ ok: false, error: 'The chat key must be renewed first', code: 'KEY_ROTATION_REQUIRED' });
+				if (enc.epoch !== chat.keyEpoch) return reply({ ok: false, error: 'The chat key has changed', code: 'KEY_EPOCH_MISMATCH' });
 				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+				await createMessage({ chat, senderId: me, id: payload._id, enc });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);

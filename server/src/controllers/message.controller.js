@@ -54,7 +54,7 @@ const sendAttachments = asyncHandler(async (req, res) => {
 		chat,
 		senderId: req.user._id,
 		id: req.body.id,
-		content: String(req.body.content || '').trim().slice(0, 4000),
+		// no caption: texts are end-to-end encrypted, and a multipart field could only carry plaintext
 		attachments,
 	});
 	res.status(201).json({ success: true, message: dto });

@@ -5,6 +5,7 @@ const HttpError = require('../utils/httpError');
 const { isId, requireGroupFor, isAdmin } = require('../utils/chatAccess');
 const { MEMBER_FIELDS, toChatDto } = require('../utils/chatDto');
 const { refreshStatuses } = require('../services/messageService');
+const { requireKeys } = require('../utils/keyAccess');
 const { namesOf, broadcastChat, announce, notifyRemoved, deleteGroup } = require('../services/groupService');
 
 const same = (a, b) => String(a) === String(b);
@@ -35,7 +36,7 @@ const createGroup = asyncHandler(async (req, res) => {
 	const name = groupName(req.body.name);
 	const ids = await peopleIds(req.body.userIds, me);
 	if (!ids.length) throw new HttpError(400, 'Add at least one other person');
-	if (ids.length + 1 > Chat.MAX_GROUP_MEMBERS) throw new HttpError(400, `A group has up to ${Chat.MAX_GROUP_MEMBERS} members`);
+	await requireKeys([me, ...ids]);
 
 	const chat = await Chat.create({ isGroup: true, name, participants: [me, ...ids], admins: [me], createdBy: me });
 	await broadcastChat(chat);
@@ -63,7 +64,9 @@ const addMembers = asyncHandler(async (req, res) => {
 	if (!ids.length) throw new HttpError(400, 'Choose people who are not in the group yet');
 	if (chat.participants.length + ids.length > Chat.MAX_GROUP_MEMBERS) throw new HttpError(400, `A group has up to ${Chat.MAX_GROUP_MEMBERS} members`);
 
+	await requireKeys(ids);
 	chat.participants.push(...ids);
+	if (chat.keyEpoch > 0) chat.needsRotation = true; // the new people must not read what came before: a new key is made first
 	await chat.save();
 	const names = await namesOf(ids);
 	await broadcastChat(chat);
@@ -82,6 +85,7 @@ const removeMember = asyncHandler(async (req, res) => {
 	const targetName = (await namesOf([userId]))[userId];
 	chat.participants = chat.participants.filter((p) => !same(p, userId));
 	chat.admins = chat.admins.filter((a) => !same(a, userId));
+	if (chat.keyEpoch > 0) chat.needsRotation = true; // the person who left must not read what comes next
 	if (!chat.participants.length) {
 		notifyRemoved(userId, chat);
 		await deleteGroup(chat); // the last person left: nobody can read it any more
@@ -91,6 +95,7 @@ const removeMember = asyncHandler(async (req, res) => {
 	const newAdmin = chat.admins.length ? null : chat.participants[0];
 	if (newAdmin) chat.admins = [newAdmin];
 	await chat.save();
+	await Chat.updateOne({ _id: chat._id }, { $pull: { keys: { user: userId } } }); // their wrapped keys are of no use to anyone now
 
 	notifyRemoved(userId, chat);
 	await broadcastChat(chat);

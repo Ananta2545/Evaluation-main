@@ -5,6 +5,7 @@ const User = require('../models/user.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { isId, requireChatFor } = require('../utils/chatAccess');
+const { requireKeys } = require('../utils/keyAccess');
 const { MEMBER_FIELDS, toChatDto } = require('../utils/chatDto');
 
 // POST /api/chats { userId }: opens the chat with that person, creating it the first time
@@ -12,7 +13,7 @@ const accessChat = asyncHandler(async (req, res) => {
 	const { userId } = req.body;
 	if (!isId(userId)) throw new HttpError(400, 'A valid user id is required');
 	if (String(userId) === String(req.user._id)) throw new HttpError(400, "You can't chat with yourself");
-	if (!(await User.exists({ _id: userId }))) throw new HttpError(404, 'User not found');
+	await requireKeys([req.user._id, userId]);
 
 	const pairKey = Chat.makePairKey(req.user._id, userId);
 	let created = false;
@@ -48,6 +49,7 @@ const listChats = asyncHandler(async (req, res) => {
 				$group: {
 					_id: '$chat',
 					content: { $first: '$content' },
+					enc: { $first: '$enc' },
 					hasAttachments: { $first: { $gt: [{ $size: { $ifNull: ['$attachments', []] } }, 0] } },
 					messageId: { $first: '$_id' },
 					senderId: { $first: '$sender' },
@@ -82,7 +84,7 @@ const listChats = asyncHandler(async (req, res) => {
 			const last = latestBy.get(String(chat._id));
 			return toChatDto(chat, me, {
 				lastMessage: last
-					? { _id: String(last.messageId), type: last.type, content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
+					? { _id: String(last.messageId), type: last.type, content: last.content, enc: last.enc || null, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
 					: null,
 				unreadCount: unreadBy.get(String(chat._id)) || 0,
 			});
