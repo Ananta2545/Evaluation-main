@@ -67,6 +67,7 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `messageReaction` | `{ chatId, messageId, reactions }` | both participants' apps |
 
 ## REST API
 
@@ -80,6 +81,7 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `PUT /messages/:messageId/reaction` | set, replace, toggle off, or clear (`null`) your reaction on a message (one per user) |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
 

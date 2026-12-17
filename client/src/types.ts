@@ -49,3 +49,21 @@ export interface ChatSummary {
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
 }
+
+export interface MessageReaction {
+	userId: string;
+	emoji: string;
+}
+
+export interface Message {
+	_id: string;
+	chat: string;
+	/** the sender's user id */
+	sender: string;
+	content: string;
+	attachments?: Attachment[];
+	type?: 'text';
+	status: MessageStatus;
+	reactions?: MessageReaction[];
+	createdAt: string;
+}

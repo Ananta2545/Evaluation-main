@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageReaction, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -68,7 +68,7 @@ export const useConversation = (chatId: string) => {
 	// After a lost connection comes back, fetch what was missed meanwhile
 	useEffect(() => {
 		if (!socket) return;
-		const onReconnect = () => load().catch(() => {});
+		const onReconnect = () => load().catch(() => { });
 		socket.io.on('reconnect', onReconnect);
 		return () => {
 			socket.io.off('reconnect', onReconnect);
@@ -107,6 +107,11 @@ export const useConversation = (chatId: string) => {
 	});
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
+
+	useSocketEvent<{ chatId: string; messageId: string; reactions: MessageReaction[] }>('messageReaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+	});
 
 	const emitText = useCallback(
 		(id: string, text: string) => {
@@ -189,7 +194,44 @@ export const useConversation = (chatId: string) => {
 			socket?.emit('stopTyping', { chatId });
 		}, 2000);
 	}, [socket, chatId]);
+
+	// One in-flight reaction request per message to ignore rapid double-clicks
+	const reactingRef = useRef(new Set<string>());
+	const react = useCallback(
+		async (messageId: string, emoji: string) => {
+			if (!me || reactingRef.current.has(messageId)) return;
+			const target = messagesRef.current.find((m) => m._id === messageId);
+			if (!target || target.status === 'sending' || target.status === 'failed') return;
+
+			const previous = target.reactions || [];
+			const myPrev = previous.find((r) => r.userId === me);
+			const next = previous.filter((r) => r.userId !== me);
+			if (myPrev?.emoji !== emoji) next.push({ userId: me, emoji });
+
+			reactingRef.current.add(messageId);
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: next } : m)));
+
+			try {
+				const { data } = await api.put(`/messages/${messageId}/reaction`, { emoji });
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: data.reactions as MessageReaction[] } : m)));
+			} catch (err) {
+				// Revert only my reaction so a partner's concurrent reaction is not overwritten
+				setMessages((prev) =>
+					prev.map((m) => {
+						if (m._id !== messageId) return m;
+						const others = (m.reactions || []).filter((r) => r.userId !== me);
+						return { ...m, reactions: myPrev ? [...others, myPrev] : others };
+					})
+				);
+				toast.error(errorMessage(err, 'Could not update reaction'));
+			} finally {
+				reactingRef.current.delete(messageId);
+			}
+		},
+		[me]
+	);
+
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react };
 };
