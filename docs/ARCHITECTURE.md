@@ -20,9 +20,9 @@
 
 | Model | Fields |
 | --- | --- |
-| User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
-| Chat | isGroup, participants (2 for a one-to-one chat, 1 to 50 for a group), pairKey (one-to-one only: unique "idA:idB", so a pair has one chat), name / admins / createdBy (groups only), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text` or `system`), status (`sent` / `delivered` / `read`), recipients[], deliveredTo[], readBy[] |
+| User | publicKey, keyBackup (encrypted private key), name, email, passwordHash, avatarUrl, about, lastSeenAt |
+| Chat | keyEpoch, needsRotation, keys[] (the chat key wrapped for each member), isGroup, participants (2 for a one-to-one chat, 1 to 50 for a group), pairKey (one-to-one only: unique "idA:idB", so a pair has one chat), name / admins / createdBy (groups only), lastActivityAt |
+| Message | chat, sender, `enc` (the encrypted text: `{ epoch, iv, ct }`), `content` (only for system notices), attachments[], type (`text` or `system`), status (`sent` / `delivered` / `read`), recipients[], deliveredTo[], readBy[] |
 
 **Groups.** A group has a name, one or more admins and up to 50 members. Only admins rename, add, remove and promote; anyone can
 leave. A group always keeps an admin: when the last one goes, the member who has been in the group longest takes over. When the
@@ -40,9 +40,9 @@ leaves, `refreshStatuses` re-checks the messages that were waiting for them). In
 
 ```
 sender app                              server                                  receiver app
- 1. makes id, shows message "sending"
- 2. emit newMessage {chatId,message,_id} ─►
-                                          checks sender is in the chat
+ 1. makes id, encrypts the text, shows message "sending"
+ 2. emit newMessage {chatId,enc,_id} ─►
+                                          checks sender is in the chat and the envelope uses the chat's current key
                                           saves Message (same _id), bumps chat.lastActivityAt
                       ◄─ messageSent ─────  to the sender's apps  (→ "sent")
                                           ───────── newMessageReceived ─────────►  shows it
@@ -64,7 +64,7 @@ Client → server
 
 | Event | Payload | Notes |
 | --- | --- | --- |
-| `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `newMessage` | `{ chatId, enc, _id }` + ack `{ ok, error?, code? }` | the text, already encrypted by the sender's app (plaintext is refused); attachments go through REST |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
@@ -76,6 +76,7 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the apps of every other member |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps (in a group: only when the status changes for everyone) |
+| `chatKeysChanged` | `{ chatId }` | every member, when a chat key was made or shared, or someone's keys were reset |
 | `chatUpdated` | chat DTO (name, `members`, `admins`) | every current member, when a group changes |
 | `removedFromChat` | `{ chatId }` | a person who was removed from a group or left it |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | every other member |
@@ -96,6 +97,8 @@ Server → client
 | `POST /chats/:chatId/members {userIds[]}` | add people (admin) |
 | `DELETE /chats/:chatId/members/:userId` | remove someone (admin), or leave (`userId` is yours) |
 | `PATCH /chats/:chatId/members/:userId {admin}` | make someone an admin, or take it away (admin) |
+| `GET /keys/me`, `PUT /keys/me`, `PUT /keys/me/backup`, `GET /keys?ids=` | encryption keys (see [E2EE.md](E2EE.md)) |
+| `GET /chats/:chatId/keys`, `POST /chats/:chatId/keys` | the chat's wrapped keys; make a new key or share the current one |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
