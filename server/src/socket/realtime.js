@@ -12,6 +12,8 @@ const emitToUser = (userId, event, payload) => {
 	if (io) io.to(userRoom(userId)).emit(event, payload);
 };
 
+const emitToUsers = (userIds, event, payload) => userIds.forEach((id) => emitToUser(id, event, payload));
+
 const isOnline = (userId) => (io?.sockets.adapter.rooms.get(userRoom(userId))?.size || 0) > 0;
 
-module.exports = { setIO, userRoom, emitToUser, isOnline };
+module.exports = { setIO, userRoom, emitToUser, emitToUsers, isOnline };

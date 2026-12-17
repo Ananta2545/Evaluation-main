@@ -3,15 +3,16 @@ const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
-const { findChatFor, otherParticipant } = require('../utils/chatAccess');
-const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
+const { findChatFor, othersOf } = require('../utils/chatAccess');
+const { setIO, userRoom, emitToUser, emitToUsers, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
+// Everyone who shares a chat with this person (the partner of each one-to-one chat, the other members of each group)
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
-	return chats.map((c) => String(c.participants.find((p) => String(p) !== String(userId))));
+	return [...new Set(chats.flatMap((c) => othersOf(c, userId)))];
 };
 
 /**
@@ -19,7 +20,7 @@ const partnerIdsOf = async (userId) => {
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
- *   typing { chatId } / stopTyping { chatId }
+ *   typing { chatId } / stopTyping { chatId }   (sent to every other member of the chat)
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
@@ -81,7 +82,7 @@ const setupSocket = (httpServer) => {
 		const typingHandler = (event) => async ({ chatId } = {}) => {
 			try {
 				const chat = await findChatFor(chatId, me);
-				if (chat) emitToUser(otherParticipant(chat, me), event, { chatId: String(chat._id), senderId: me });
+				if (chat) emitToUsers(othersOf(chat, me), event, { chatId: String(chat._id), senderId: me });
 			} catch {
 				/* typing is best effort */
 			}

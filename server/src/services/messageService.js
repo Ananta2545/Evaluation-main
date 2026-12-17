@@ -2,8 +2,8 @@ const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
-const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { emitToUser, emitToUsers, isOnline } = require('../socket/realtime');
+const { othersOf } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -11,10 +11,11 @@ const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
  * Saves a message and delivers it live.
  *  - `id`: the id the sender's app made up, so the sender, the database and the receiver all use the same one (and a retry
  *    of the same message can't be saved twice)
- *  - the sender's other open apps get `messageSent` (the sending app uses it to show the first tick),
- *    the receiver's apps get `newMessageReceived`
+ *  - the sender's apps get `messageSent` (the sending app uses it to show the first tick),
+ *    the apps of every other member of the chat get `newMessageReceived`
+ *  - `type: 'system'` is a notice about the chat itself (see groupService); it has no ticks
  */
-const createMessage = async ({ chat, senderId, id, content = '', attachments = [] }) => {
+const createMessage = async ({ chat, senderId, id, content = '', attachments = [], type = 'text' }) => {
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
 
 	let message = await Message.findById(_id);
@@ -22,14 +23,13 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 		// A retry of a message that was already saved: nothing new to store, tell the sender again
 		if (String(message.sender) !== String(senderId)) throw new Error('Message id already used');
 	} else {
-		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
+		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments, type, recipients: othersOf(chat, senderId), status: type === 'system' ? 'read' : 'sent' });
 		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
 	}
 
 	const dto = toMessageDto(message);
-	const receiverId = otherParticipant(chat, senderId);
 	emitToUser(senderId, 'messageSent', dto);
-	emitToUser(receiverId, 'newMessageReceived', dto);
+	emitToUsers(othersOf(chat, senderId), 'newMessageReceived', dto);
 	return { message, dto };
 };
 
