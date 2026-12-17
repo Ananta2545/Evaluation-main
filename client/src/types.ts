@@ -24,6 +24,8 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
+	reactions?: { user: string; emoji: string }[];
+	reactionVersion?: number;
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
