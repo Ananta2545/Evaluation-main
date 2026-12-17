@@ -27,6 +27,9 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	forwarded?: boolean;
+	/** only for me; a socket event leaves it out, which means "unchanged" */
+	starred?: boolean;
 }
 
 export interface Partner extends User {
@@ -48,4 +51,23 @@ export interface ChatSummary {
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
+}
+
+export interface StarredItem {
+	starId: string;
+	starredAt: string;
+	message: Message;
+	chat: { _id: string; partner: Pick<Partner, '_id' | 'name' | 'avatarUrl'> | null };
+}
+
+export interface MessageStarredEvent {
+	messageId: string;
+	chatId: string;
+	starred: boolean;
+}
+
+export interface ForwardTarget {
+	chatId: string;
+	/** made in the browser with makeMessageId(), reused on retry */
+	id: string;
 }
