@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Ban, Check, CheckCheck, ChevronDown, Clock, LoaderCircle, Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -8,15 +8,17 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
+import { DeleteMessageDialog } from '~/components/DeleteMessageDialog';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { DELETED_TEXT, canDeleteForEveryone } from '~/utils/messages';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +28,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, deleteMessage, notifyTyping } = useConversation(chat._id);
+	const [toDelete, setToDelete] = useState<Message | null>(null);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -284,7 +287,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>
@@ -301,16 +304,48 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
 												</svg>
 											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
-											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{msg.deleted ? (
+											<p className='flex items-center gap-1.5 text-sm italic text-gray-500 sm:text-base'>
+												<Ban className='h-4 w-4 shrink-0' aria-hidden />
+												{DELETED_TEXT}
+											</p>
+										) : (
+											<>
+												{msg.attachments?.map((attachment, index) => (
+													<div className='mb-2 max-w-[100%]' key={index}>
+														<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+													</div>
+												))}
+												{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
+												{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+											</>
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{/* Only messages the server has can be deleted; a "sending" or "failed" one is not there yet */}
+											{msg.status !== 'sending' && msg.status !== 'failed' && (
+												<DropdownMenu>
+													<DropdownMenuTrigger asChild>
+														{/* Always visible on touch screens; on a mouse it shows on hover or keyboard focus */}
+														<button
+															type='button'
+															aria-label='Message options'
+															title='Message options'
+															className='-my-1 -ml-1 mr-auto rounded p-0.5 hover:bg-black/5 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100'
+														>
+															<ChevronDown className='h-3.5 w-3.5' />
+														</button>
+													</DropdownMenuTrigger>
+													<DropdownMenuContent align={isUserMessage ? 'end' : 'start'} className='w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+														{/* deferred, so the menu has closed (and let go of focus) before the dialog opens */}
+														<DropdownMenuItem onSelect={() => setTimeout(() => setToDelete(msg), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-red-600 focus:bg-red-50 focus:text-red-700'>
+															<Trash2 size={16} />
+															Delete
+														</DropdownMenuItem>
+													</DropdownMenuContent>
+												</DropdownMenu>
+											)}
 											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
+											{isUserMessage && !msg.deleted && (
 												<span>
 													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
 													{msg.status === 'failed' && (
@@ -452,6 +487,13 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			<DeleteMessageDialog
+				open={!!toDelete}
+				forEveryone={!!toDelete && canDeleteForEveryone(toDelete, user?._id ?? '')}
+				onDelete={(scope) => (toDelete ? deleteMessage(toDelete._id, scope) : Promise.resolve(false))}
+				onClose={() => setToDelete(null)}
+			/>
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>
