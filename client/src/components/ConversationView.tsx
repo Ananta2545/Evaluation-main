@@ -25,7 +25,7 @@ const personPic = '/assets/person.jpg';
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
-	const { onlineUsers } = useSocket();
+	const { onlineUsers, connected } = useSocket();
 	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
@@ -206,12 +206,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (others.length) sendFiles(others, 'Files');
 	};
 
-	const handleEnterSend = () => {
+	const saving = useRef(false);
+	const handleEnterSend = async () => {
+		if (saving.current) return;
 		sendStagedFiles();
-		if (newMessage.trim()) {
-			send(newMessage);
-			setNewMessage('');
-			messageInputRef.current?.focus();
+		if (!newMessage.trim()) return;
+		saving.current = true;
+		try {
+			if (await send(newMessage)) {
+				setNewMessage((current) => current === newMessage ? '' : current);
+				messageInputRef.current?.focus();
+			}
+		} finally {
+			saving.current = false;
 		}
 	};
 
@@ -312,7 +319,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+													{msg.status === 'sending' && <Clock aria-label="Sending" className='inline h-3 w-3 text-gray-500' />}
 													{msg.status === 'failed' && (
 														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
 															Not sent, tap to retry
@@ -362,6 +369,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						</div>
 					</div>
 				</div>
+			)}
+
+			{!connected && (
+				<p role="status" className="bg-purple-50 px-4 py-2 text-center text-xs text-purple-900">
+					Offline · Texts will send when you reconnect.
+				</p>
 			)}
 
 			{/* Message Input */}
