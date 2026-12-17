@@ -49,16 +49,19 @@ const setupSocket = (httpServer) => {
 		const me = socket.data.userId;
 		socket.join(userRoom(me));
 
-		socket.on('newMessage', async (payload = {}, ack) => {
+		// Payloads are read inside `try`, never destructured in the parameters: `emit('typing', null)` would otherwise
+		// throw outside `try`, and the unhandled rejection stops the whole server
+		socket.on('newMessage', async (payload, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
 			try {
-				const content = String(payload.message ?? '').trim();
+				const { chatId, message, _id: id } = payload ?? {};
+				const content = typeof message === 'string' ? message.trim() : '';
 				if (!content) return reply({ ok: false, error: 'Message is empty' });
 				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
-				const chat = await findChatFor(payload.chatId, me);
+				const chat = await findChatFor(chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
 				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+				await createMessage({ chat, senderId: me, id, content });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
@@ -66,11 +69,13 @@ const setupSocket = (httpServer) => {
 			}
 		});
 
-		const statusHandler = (status) => async (payload = {}) => {
+		const statusHandler = (status) => async (payload) => {
 			try {
-				const chat = await findChatFor(payload.chatId, me);
-				if (!chat || !Array.isArray(payload.messageIds) || !payload.messageIds.length) return;
-				await advanceStatus({ chatId: chat._id, receiverId: me, messageIds: payload.messageIds.slice(0, 500), status });
+				const { chatId, messageIds } = payload ?? {};
+				if (!Array.isArray(messageIds) || !messageIds.length) return;
+				const chat = await findChatFor(chatId, me);
+				if (!chat) return;
+				await advanceStatus({ chatId: chat._id, receiverId: me, messageIds: messageIds.slice(0, 500), status });
 			} catch (err) {
 				console.error(`[socket] ${status} failed:`, err.message);
 			}
@@ -78,9 +83,9 @@ const setupSocket = (httpServer) => {
 		socket.on('message_delivered', statusHandler('delivered'));
 		socket.on('messages_read', statusHandler('read'));
 
-		const typingHandler = (event) => async ({ chatId } = {}) => {
+		const typingHandler = (event) => async (payload) => {
 			try {
-				const chat = await findChatFor(chatId, me);
+				const chat = await findChatFor(payload?.chatId, me);
 				if (chat) emitToUser(otherParticipant(chat, me), event, { chatId: String(chat._id), senderId: me });
 			} catch {
 				/* typing is best effort */
