@@ -8,6 +8,7 @@ const toMessageDto = (m) => {
 		content: o.content || '',
 		attachments: o.attachments || [],
 		type: o.type || 'text',
+		forwarded: !!o.forwarded,
 		status: o.status,
 		createdAt: o.createdAt,
 	};

@@ -20,6 +20,8 @@ const messageSchema = new Schema(
 		attachments: { type: [attachmentSchema], default: [] },
 		// Extension point: new kinds of message (reply, system notice, ...) get a new type
 		type: { type: String, enum: ['text'], default: 'text' },
+		// A copy sent with "Forward": shown as "Forwarded", without who wrote the original
+		forwarded: { type: Boolean, default: false },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
 	},
