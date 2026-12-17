@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], reactions[] ({ user, emoji }), reactionVersion, type (`text`), status (`sent` / `delivered` / `read`) |
 
 ## Sending a message
 
@@ -53,6 +53,7 @@ Client → server
 | Event | Payload | Notes |
 | --- | --- | --- |
 | `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `setReaction` | `{ chatId, messageId, emoji }` + ack `{ ok, error? }` | 👍 ❤️ 😂 😮 😢 🙏 or null to remove your reaction |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
@@ -63,10 +64,19 @@ Server → client
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
+| `messageReactions` | updated message DTO | all open apps of both participants |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+
+### Message reactions
+
+Hover to reveal the smile button, or long-press a bubble on touch screens. Select your current emoji again to remove it.
+The socket supplies the authenticated user ID. The server checks membership and matches both chat and message IDs.
+A single MongoDB update keeps the other participant’s entry, replaces or removes yours, and increments
+`reactionVersion`. The client keeps the newest reaction list when events and REST responses arrive out of order.
+Reactions leave the chat order, unread count and delivery status unchanged.
 
 ## REST API
 
