@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import axios from 'axios';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, getToken, setToken } from '~/lib/api';
 import type { User } from '~/types';
@@ -35,12 +36,26 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
 	// Who am I? (when the app opens with a saved login)
 	useEffect(() => {
-		if (!getToken()) return;
-		api
-			.get('/auth/me')
-			.then(({ data }) => setUser(data.user))
-			.catch(() => logout())
-			.finally(() => setLoading(false));
+		const saved = getToken();
+		if (!saved) return;
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout>;
+		async function restore() {
+			try {
+				const { data } = await api.get('/auth/me', { timeout: 10000 });
+				if (!cancelled && saved === getToken()) setUser(data.user);
+			} catch (err) {
+				if (cancelled) return;
+				if (axios.isAxiosError(err) && !err.response) {
+					timer = setTimeout(restore, 3000);
+					return;
+				}
+				if (saved === getToken()) logout();
+			}
+			if (!cancelled) setLoading(false);
+		}
+		void restore();
+		return () => { cancelled = true; clearTimeout(timer); };
 	}, [logout]);
 
 	const value = useMemo<AuthValue>(
