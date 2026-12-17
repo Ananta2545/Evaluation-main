@@ -127,7 +127,7 @@ export const useConversation = (chatId: string) => {
 	);
 
 	const send = (text: string) => {
-		if (socket?.connected) socket.emit('stopTyping', { chatId });
+		if (navigator.onLine && socket?.connected) socket.emit('stopTyping', { chatId });
 		return outbox.send(chatId, text);
 	};
 
@@ -142,7 +142,7 @@ export const useConversation = (chatId: string) => {
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
 	const notifyTyping = useCallback(() => {
-		if (!socket?.connected) return;
+		if (!navigator.onLine || !socket?.connected) return;
 		const now = Date.now();
 		if (now - lastTypingSent.current > 2500) {
 			lastTypingSent.current = now;
@@ -151,12 +151,12 @@ export const useConversation = (chatId: string) => {
 		clearTimeout(stopTimer.current);
 		stopTimer.current = setTimeout(() => {
 			lastTypingSent.current = 0;
-			if (socket?.connected) socket.emit('stopTyping', { chatId });
+			if (navigator.onLine && socket?.connected) socket.emit('stopTyping', { chatId });
 		}, 2000);
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	const visible = mergeMessages([], messages);
+	const visible = messages;
 	const confirmed = new Set(visible.map((m) => m._id));
 	const combined = [...visible, ...pending.filter((m) => !confirmed.has(m._id))];
 	return { messages: combined, uploads, loading: loading && !combined.length, error, partnerTyping, send, sendFiles, retry: outbox.retry, notifyTyping };

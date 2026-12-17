@@ -74,7 +74,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
 		let again = false;
 		let delay = 1000;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const active = () => !stopped && socket.connected && getToken() === token;
+		const active = () => !stopped && navigator.onLine && socket.connected && getToken() === token;
 
 		async function drain() {
 			while (active()) {

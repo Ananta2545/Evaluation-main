@@ -21,7 +21,11 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
 	useEffect(() => {
 		if (!token || !user) return;
 		const s = io(SERVER_URL || undefined, { auth: { token }, transports: ['websocket', 'polling'] });
-		s.on('connect', () => setConnected(true));
+		// A browser can go offline before the socket heartbeat detects a lost connection.
+		const syncConnection = () => setConnected(s.connected && navigator.onLine);
+		window.addEventListener('offline', syncConnection);
+		window.addEventListener('online', syncConnection);
+		s.on('connect', syncConnection);
 		s.on('disconnect', () => setConnected(false));
 		s.on('onlineUsers', (ids: string[]) => setOnlineUsers(new Set(ids)));
 		s.on('isOnline', ({ userId, online }: { userId: string; online: boolean }) =>
@@ -34,6 +38,8 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
 		);
 		setSocket(s);
 		return () => {
+			window.removeEventListener('offline', syncConnection);
+			window.removeEventListener('online', syncConnection);
 			s.removeAllListeners();
 			s.close();
 			setSocket(null);
