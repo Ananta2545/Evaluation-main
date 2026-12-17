@@ -1,5 +1,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
+const Message = require('../src/models/message.model');
 const { startTestServer } = require('./helpers');
 
 let t, ann, bob, cat, chatId;
@@ -135,4 +137,73 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
+});
+
+test('editing a message updates it live for both users, survives reload, and updates the chat list preview', async () => {
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const olderId = '65f000000000000000000010';
+	const latestId = '65f000000000000000000011';
+
+	await new Promise((r) => a.emit('newMessage', { chatId, message: 'older text', _id: olderId }, r));
+	await new Promise((r) => a.emit('newMessage', { chatId, message: 'latest text', _id: latestId }, r));
+
+	const [senderEdited, receiverEdited, res] = await Promise.all([
+		t.waitFor(a, 'messageEdited'),
+		t.waitFor(b, 'messageEdited'),
+		t.api('PATCH', `/messages/${latestId}`, { token: ann.token, body: { content: '  latest edited  ' } }),
+	]);
+	assert.equal(res.status, 200);
+	assert.equal(res.body.message.content, 'latest edited');
+	assert.equal(res.body.message.isEdited, true);
+	assert.ok(res.body.message.editedAt);
+	assert.equal(senderEdited.content, 'latest edited');
+	assert.equal(receiverEdited.content, 'latest edited');
+	assert.equal(receiverEdited.isEdited, true);
+
+	const chatsAfterLatest = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(chatsAfterLatest[0].lastMessage.content, 'latest edited');
+
+	const olderReceived = t.waitFor(b, 'messageEdited');
+	const socketAck = await new Promise((r) => a.emit('editMessage', { messageId: olderId, content: 'older edited' }, r));
+	assert.equal(socketAck.ok, true);
+	assert.equal((await olderReceived).content, 'older edited');
+
+	const history = (await t.api('GET', `/messages/${chatId}`, { token: bob.token })).body.messages;
+	const savedOlder = history.find((m) => m._id === olderId);
+	assert.equal(savedOlder.content, 'older edited');
+	assert.equal(savedOlder.isEdited, true);
+	assert.ok(savedOlder.editedAt);
+
+	// editing an earlier message does not overwrite the newest message preview
+	const chatsAfterOlder = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(chatsAfterOlder[0].lastMessage.content, 'latest edited');
+});
+
+test('editing rejects non-senders, outsiders, invalid ids, and empty or over-long content', async () => {
+	const a = await t.socketFor(ann.token);
+	const id = '65f000000000000000000012';
+	await new Promise((r) => a.emit('newMessage', { chatId, message: 'original', _id: id }, r));
+
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: bob.token, body: { content: 'hijack' } })).status, 403);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: cat.token, body: { content: 'intrude' } })).status, 404);
+	assert.equal((await t.api('PATCH', '/messages/not-an-id', { token: ann.token, body: { content: 'bad id' } })).status, 400);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '   ' } })).status, 400);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'x'.repeat(4001) } })).status, 400);
+});
+
+test('editing a message older than 15 minutes is refused', async () => {
+	const a = await t.socketFor(ann.token);
+	const id = '65f000000000000000000013';
+	await new Promise((r) => a.emit('newMessage', { chatId, message: 'too old', _id: id }, r));
+
+	await Message.collection.updateOne(
+		{ _id: new mongoose.Types.ObjectId(id) },
+		{ $set: { createdAt: new Date(Date.now() - 16 * 60 * 1000) } }
+	);
+
+	const res = await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'late edit' } });
+	assert.equal(res.status, 403);
+
+	const ack = await new Promise((r) => a.emit('editMessage', { messageId: id, content: 'late socket edit' }, r));
+	assert.equal(ack.ok, false);
 });
