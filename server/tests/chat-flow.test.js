@@ -85,6 +85,8 @@ test('an outsider cannot read a chat or its messages', async () => {
 	assert.equal((await t.api('PUT', `/messages/read/${chatId}`, { token: cat.token })).status, 404);
 });
 
+
+
 test('chat list shows the last message and the unread count; marking read clears it', async () => {
 	let list = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
 	assert.equal(list.length, 1);
@@ -104,6 +106,33 @@ test('messages come in pages, oldest first, with a "before" cursor', async () =>
 	assert.equal(page1.hasMore, true);
 	const page2 = (await t.api('GET', `/messages/${chatId}?limit=3&before=${page1.messages[0]._id}`, { token: ann.token })).body;
 	assert.deepEqual(page2.messages.map((m) => m.content), ['twice', 'm1', 'm2']);
+});
+
+test('chat message search is scoped, paginated, and participant-only', async () => {
+	const a = await t.socketFor(ann.token);
+	for (let i = 1; i <= 5; i++) await new Promise((r) => a.emit('newMessage', { chatId, message: `needle result ${i}` }, r));
+	const page = await t.api('GET', `/messages/${chatId}/search?q=needle&limit=2`, { token: ann.token });
+	assert.equal(page.status, 200);
+	assert.equal(page.body.total, 5);
+	assert.equal(page.body.messages.length, 2);
+	assert.equal(page.body.hasMore, true);
+	assert.equal(page.body.messages[0].content, 'needle result 1');
+	const context = await t.api('GET', `/messages/${chatId}/context/${page.body.messages[0]._id}`, { token: ann.token });
+	assert.equal(context.status, 200);
+	assert.ok(context.body.messages.some((m) => m._id === page.body.messages[0]._id));
+	assert.ok(context.body.messages.length <= 25);
+	assert.equal((await t.api('GET', `/messages/${chatId}/context/${page.body.messages[0]._id}`, { token: cat.token })).status, 404);
+	const next = await t.api('GET', `/messages/${chatId}/search?q=needle&limit=2&skip=2`, { token: ann.token });
+	assert.equal(next.body.messages[0].content, 'needle result 3');
+	assert.equal(next.body.hasMore, true);
+	assert.equal((await t.api('GET', `/messages/${chatId}/search?q=absent`, { token: ann.token })).body.total, 0);
+	assert.equal((await t.api('GET', `/messages/${chatId}/search?q=needle`, { token: cat.token })).status, 404);
+	assert.equal((await t.api('GET', `/messages/${chatId}/search`, { token: ann.token })).status, 400);
+	assert.equal((await t.api('GET', `/messages/${chatId}/search?q=needle&limit=0`, { token: ann.token })).status, 400);
+	assert.equal((await t.api('GET', `/messages/${chatId}/search?q=needle`, {})).status, 401);
+	const otherChat = (await t.api('POST', '/chats', { token: ann.token, body: { userId: cat.user._id } })).body.chat._id;
+	const other = await t.api('GET', `/messages/${otherChat}/search?q=needle`, { token: ann.token });
+	assert.equal(other.body.total, 0);
 });
 
 test('typing is passed to the other person only', async () => {

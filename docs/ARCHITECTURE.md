@@ -82,6 +82,8 @@ Server → client
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
+| `GET /messages/:chatId/search?q=&limit=&skip=` | Search messages within a chat; returns matching messages, total count and `hasMore` |
+| `GET /messages/:chatId/context/:messageId` | Retrieve surrounding messages for a selected search result (maximum 25 messages) |
 
 ## Client
 
