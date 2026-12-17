@@ -31,7 +31,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const firstShown = useRef<string>();
-	const fromBottom = useRef(0);
+	// where the top message sat in the view at the last scroll, so it can be put back there when older messages are added above
+	const firstOffset = useRef(0);
 	const [forwarding, setForwarding] = useState<Message | null>(null);
 	const [highlight, setHighlight] = useState<string | null>(null);
 	const [searchParams, setSearchParams] = useSearchParams();
@@ -50,9 +51,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (!el) return;
 		const first = firstShown.current;
 		firstShown.current = messages[0]?._id;
-		// older messages were added above: keep the reader's place
-		if (first && first !== messages[0]?._id && messages.some((m) => m._id === first)) {
-			el.scrollTop = el.scrollHeight - fromBottom.current;
+		// older messages were added above: put the old top message back where it was (new messages below do not move it)
+		const firstEl = first && first !== messages[0]?._id ? el.querySelector<HTMLElement>(`[data-message-id="${first}"]`) : null;
+		if (firstEl) {
+			el.scrollTop += firstEl.getBoundingClientRect().top - el.getBoundingClientRect().top - firstOffset.current;
 			return;
 		}
 		const last = messages[messages.length - 1];
@@ -65,11 +67,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		let cancelled = false;
 		stickToBottom.current = false;
 		jumpTo(jumpId)
-			.catch(() => false)
+			// loading failed: that already showed its own message
+			.catch(() => null)
 			.then((found) => {
 				if (cancelled) return;
 				if (found) setHighlight(jumpId);
-				else toast.info('Could not find that message');
+				else if (found === false) toast.info('Could not find that message');
 				setSearchParams(
 					(p) => {
 						p.delete('m');
@@ -291,7 +294,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-					fromBottom.current = el.scrollHeight - el.scrollTop;
+					const top = el.querySelector('[data-message-id]');
+					firstOffset.current = top ? top.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
 					if (el.scrollTop < 80 && hasMore) loadOlder().catch(() => {});
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
