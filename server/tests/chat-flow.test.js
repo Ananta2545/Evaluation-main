@@ -136,3 +136,49 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+test('emoji messages are delivered live and stored correctly', async () => {
+    const [a, b] = [
+        await t.socketFor(ann.token),
+        await t.socketFor(bob.token)
+    ];
+
+    const message = 'Hello 😊 World ❤️';
+    const id = '65f000000000000000000099';
+
+    const received = t.waitFor(b, 'newMessageReceived');
+
+    a.emit('newMessage', {
+        chatId,
+        message,
+        _id: id
+    });
+
+    const got = await received;
+
+    assert.equal(got.content, message);
+    assert.equal(got._id, id);
+
+    const { body } = await t.api(
+        'GET',
+        `/messages/${chatId}`,
+        { token: bob.token }
+    );
+
+    const saved = body.messages.find(m => m._id === id);
+
+    assert.ok(saved);
+    assert.equal(saved.content, message);
+});
+
+test('outsider cannot send emoji messages', async () => {
+    const c = await t.socketFor(cat.token);
+
+    const ack = await new Promise(resolve =>
+        c.emit('newMessage', {
+            chatId,
+            message: '😊❤️'
+        }, resolve)
+    );
+
+    assert.equal(ack.ok, false);
+});
