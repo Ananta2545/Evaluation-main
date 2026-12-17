@@ -5,15 +5,17 @@ const User = require('../models/user.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { isId, requireChatFor, otherParticipant } = require('../utils/chatAccess');
-const { isOnline } = require('../socket/realtime');
+const { isOnline, getOnlineUserIds } = require('../socket/realtime');
 
 const partnerFields = 'name avatarUrl about lastSeenAt';
 
-const withPartner = (chat, viewerId, extra = {}) => {
-	const partner = chat.participants.find((p) => String(p._id) !== String(viewerId));
+const findPartner = (chat, viewerId) => chat.participants.find((p) => String(p._id) !== String(viewerId));
+
+const withPartner = (chat, viewerId, online = false, extra = {}) => {
+	const partner = findPartner(chat, viewerId);
 	return {
 		_id: String(chat._id),
-		partner: partner ? { ...partner.toJSON(), online: isOnline(partner._id) } : null,
+		partner: partner ? { ...partner.toJSON(), online } : null,
 		lastActivityAt: chat.lastActivityAt,
 		createdAt: chat.createdAt,
 		...extra,
@@ -40,7 +42,9 @@ const accessChat = asyncHandler(async (req, res) => {
 		}
 	}
 	await chat.populate('participants', partnerFields);
-	res.status(created ? 201 : 200).json({ success: true, chat: withPartner(chat, req.user._id) });
+	const partner = findPartner(chat, req.user._id);
+	const online = partner ? await isOnline(partner._id) : false;
+	res.status(created ? 201 : 200).json({ success: true, chat: withPartner(chat, req.user._id, online) });
 });
 
 // GET /api/chats: my chats, newest activity first, each with its last message and how many messages I haven't read
@@ -50,7 +54,8 @@ const listChats = asyncHandler(async (req, res) => {
 	if (!chats.length) return res.json({ success: true, chats: [] });
 
 	const chatIds = chats.map((c) => c._id);
-	const [latest, unread] = await Promise.all([
+	const partnerIds = chats.map((c) => findPartner(c, me)?._id).filter(Boolean);
+	const [latest, unread, onlineSet] = await Promise.all([
 		Message.aggregate([
 			{ $match: { chat: { $in: chatIds } } },
 			{ $sort: { createdAt: -1 } },
@@ -70,6 +75,7 @@ const listChats = asyncHandler(async (req, res) => {
 			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' } } },
 			{ $group: { _id: '$chat', count: { $sum: 1 } } },
 		]),
+		getOnlineUserIds(partnerIds),
 	]);
 	const latestBy = new Map(latest.map((m) => [String(m._id), m]));
 	const unreadBy = new Map(unread.map((u) => [String(u._id), u.count]));
@@ -78,7 +84,9 @@ const listChats = asyncHandler(async (req, res) => {
 		success: true,
 		chats: chats.map((chat) => {
 			const last = latestBy.get(String(chat._id));
-			return withPartner(chat, me, {
+			const partner = findPartner(chat, me);
+			const online = partner ? onlineSet.has(String(partner._id)) : false;
+			return withPartner(chat, me, online, {
 				lastMessage: last
 					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
 					: null,
@@ -92,7 +100,9 @@ const listChats = asyncHandler(async (req, res) => {
 const getChat = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.params.chatId, req.user._id);
 	await chat.populate('participants', partnerFields);
-	res.json({ success: true, chat: withPartner(chat, req.user._id) });
+	const partner = findPartner(chat, req.user._id);
+	const online = partner ? await isOnline(partner._id) : false;
+	res.json({ success: true, chat: withPartner(chat, req.user._id, online) });
 });
 
 module.exports = { accessChat, listChats, getChat, otherParticipant };

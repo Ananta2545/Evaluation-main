@@ -34,13 +34,14 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 };
 
 /** Moves messages forward to `status` (never backwards) and tells their senders. Returns the ids that changed. */
-const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
+const advanceStatus = async ({ chatId, receiverId, messageIds, status, before }) => {
 	const filter = {
 		chat: chatId,
 		sender: { $ne: receiverId },
 		status: { $in: Object.keys(STATUS_RANK).filter((s) => STATUS_RANK[s] < STATUS_RANK[status]) },
 	};
 	if (messageIds) filter._id = { $in: messageIds.filter((id) => mongoose.isValidObjectId(id)) };
+	if (before) filter.createdAt = { $lte: before };
 
 	const rows = await Message.find(filter, { _id: 1, sender: 1 }).lean();
 	if (!rows.length) return [];
