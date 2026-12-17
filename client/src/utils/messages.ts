@@ -1,4 +1,4 @@
-import type { Message } from '~/types';
+﻿import type { Message } from '~/types';
 
 const statusRank: Record<string, number> = { failed: 0, sending: 1, sent: 2, delivered: 3, read: 4 };
 const rankOf = (status?: string) => statusRank[status || 'sent'] ?? 2;
@@ -20,7 +20,7 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 			continue;
 		}
 		const status = rankOf(existing.status) > rankOf(m.status) ? existing.status : m.status;
-		byId.set(id, { ...existing, ...m, status });
+		byId.set(id, { ...existing, ...m, status, reactions: m.reactions ?? existing.reactions ?? [] });
 	}
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };
@@ -32,4 +32,7 @@ export const makeMessageId = () => {
 	return timestamp + random;
 };
 
-export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');
+export const previewOf = (content?: string, hasAttachments?: boolean, deletedForEveryone?: boolean) => {
+	if (deletedForEveryone) return 'This message was deleted';
+	return content || (hasAttachments ? '📎 Attachment' : '');
+};

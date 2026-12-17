@@ -19,6 +19,7 @@ export const ChatsPage = () => {
 	const { chats, loading } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
+	const totalUnread = chats.reduce((n, c) => n + ((c.unreadCount || 0) && !c.muted ? (c.unreadCount || 0) : 0), 0);
 
 	// "typing…" in the chat list, for every chat (the open chat shows its own in the header)
 	useSocketEvent<{ chatId: string }>('typing', ({ chatId: id }) => {
@@ -39,8 +40,9 @@ export const ChatsPage = () => {
 	const chat = fromList || fetched;
 
 	useEffect(() => {
-		document.title = chat?.partner?.name ? `${chat.partner.name} · Vedaz Chat` : 'Vedaz Chat';
-	}, [chat?.partner?.name]);
+		const base = chat?.partner?.name ? `${chat.partner.name} · Vedaz Chat` : 'Vedaz Chat';
+		document.title = totalUnread > 0 ? `(${totalUnread}) ${base}` : base;
+	}, [chat?.partner?.name, totalUnread]);
 
 	return (
 		<div className='flex h-[100dvh] w-full overflow-hidden bg-white'>

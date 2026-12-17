@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+﻿import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, getToken, setToken } from '~/lib/api';
 import type { User } from '~/types';
@@ -43,6 +43,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 			.finally(() => setLoading(false));
 	}, [logout]);
 
+	useEffect(() => {
+		const onProfile = (e: Event) => {
+			const u = (e as CustomEvent).detail;
+			if (u) setUser(u);
+		};
+		window.addEventListener('profile-updated', onProfile as EventListener);
+		return () => window.removeEventListener('profile-updated', onProfile as EventListener);
+	}, []);
+
 	const value = useMemo<AuthValue>(
 		() => ({
 			user,
@@ -69,3 +78,4 @@ export const useAuth = () => {
 	if (!ctx) throw new Error('useAuth must be used inside <AuthProvider>');
 	return ctx;
 };
+

@@ -1,4 +1,4 @@
-export interface User {
+﻿export interface User {
 	_id: string;
 	name: string;
 	email?: string;
@@ -17,6 +17,19 @@ export interface Attachment {
 	size?: number;
 }
 
+export interface Reaction {
+	user: string;
+	emoji: string;
+}
+
+export interface ReplyRef {
+	_id: string;
+	sender: string;
+	content: string;
+	attachments?: Attachment[];
+	deletedForEveryone?: boolean;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -24,9 +37,16 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
-	type?: 'text';
+	type?: 'text' | 'system';
 	status: MessageStatus;
 	createdAt: string;
+	editedAt?: string | null;
+	deletedForEveryone?: boolean;
+	reactions?: Reaction[];
+	starredBy?: string[];
+	forwardedFrom?: string | null;
+	replyTo?: ReplyRef | string | null;
+	encrypted?: { v: number; alg: string; iv: string; ciphertext: string; keyId?: string } | null;
 }
 
 export interface Partner extends User {
@@ -40,6 +60,7 @@ export interface LastMessage {
 	senderId: string;
 	status: MessageStatus;
 	createdAt: string;
+	deletedForEveryone?: boolean;
 }
 
 export interface ChatSummary {
@@ -48,4 +69,15 @@ export interface ChatSummary {
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
+	// C4
+	pinnedAt?: string | null;
+	muted?: boolean;
+	archived?: boolean;
+	// D1
+	isGroup?: boolean;
+	name?: string;
+	admins?: string[];
+	createdBy?: string | null;
+	participants?: Array<{ _id: string; name: string; avatarUrl?: string; online?: boolean }>;
 }
+

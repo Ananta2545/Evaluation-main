@@ -1,4 +1,4 @@
-const DAY = 24 * 60 * 60 * 1000;
+﻿const DAY = 24 * 60 * 60 * 1000;
 const startOfToday = () => {
 	const now = new Date();
 	return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -25,6 +25,17 @@ export const formatDayLabel = (date: string | Date) => {
 	if (d.getTime() >= today - DAY) return 'Yesterday';
 	if (d.getTime() >= today - 6 * DAY) return d.toLocaleDateString([], { weekday: 'long' });
 	return d.toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
+};
+
+export const formatLastSeen = (date?: string | Date | null) => {
+	if (!date) return '';
+	const d = new Date(date);
+	const today = startOfToday();
+	const time = formatClock(d);
+	if (d.getTime() >= today) return `last seen today at ${time}`;
+	if (d.getTime() >= today - DAY) return `last seen yesterday at ${time}`;
+	if (d.getTime() >= today - 6 * DAY) return `last seen ${d.toLocaleDateString([], { weekday: 'long' }).toLowerCase()} at ${time}`;
+	return `last seen ${d.toLocaleDateString([], { day: '2-digit', month: '2-digit', year: '2-digit' })} at ${time}`;
 };
 
 export const formatBytes = (bytes = 0) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
