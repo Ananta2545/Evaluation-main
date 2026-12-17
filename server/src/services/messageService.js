@@ -1,9 +1,10 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
+const HttpError = require('../utils/httpError');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { isId, findChatFor, otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -57,4 +58,42 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+const MAX_REACTION_LENGTH = 16;
+
+/**
+ * Toggles or changes a user's reaction on a message (one reaction per user per message).
+ * Reacting with the same emoji removes it; reacting with a different emoji replaces it.
+ * Broadcasts `messageReaction` to both participants so all open tabs/devices stay in sync.
+ */
+const toggleReaction = async ({ messageId, userId, emoji }) => {
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const normalized = typeof emoji === 'string' ? emoji.trim() : '';
+	if (!normalized || normalized.length > MAX_REACTION_LENGTH) {
+		throw new HttpError(400, 'Invalid reaction emoji');
+	}
+
+	const message = await Message.findById(messageId);
+	if (!message) throw new HttpError(404, 'Message not found');
+
+	const chat = await findChatFor(message.chat, userId);
+	if (!chat) throw new HttpError(404, 'Message not found');
+
+	const me = String(userId);
+	const existing = message.reactions.find((r) => String(r.user) === me);
+	if (existing && existing.emoji === normalized) {
+		message.reactions = message.reactions.filter((r) => String(r.user) !== me);
+	} else if (existing) {
+		existing.emoji = normalized;
+	} else {
+		message.reactions.push({ user: userId, emoji: normalized });
+	}
+	await message.save();
+
+	const reactions = message.reactions.map((r) => ({ user: String(r.user), emoji: r.emoji }));
+	const payload = { chatId: String(chat._id), messageId: String(message._id), reactions };
+	emitToUser(userId, 'messageReaction', payload);
+	emitToUser(otherParticipant(chat, userId), 'messageReaction', payload);
+	return payload;
+};
+
+module.exports = { createMessage, advanceStatus, toggleReaction, isOnline };

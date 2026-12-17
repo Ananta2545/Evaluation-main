@@ -4,7 +4,7 @@ const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, toggleReaction } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +57,14 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:messageId/reactions { emoji }
+const reactToMessage = asyncHandler(async (req, res) => {
+	const result = await toggleReaction({
+		messageId: req.params.messageId,
+		userId: req.user._id,
+		emoji: req.body?.emoji,
+	});
+	res.json({ success: true, ...result });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };
