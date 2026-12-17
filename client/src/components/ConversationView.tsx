@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, MoreVertical, Pencil, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -14,9 +14,10 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { canEditMessage } from '~/utils/messages';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, editMessage, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,6 +35,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [editingMsg, setEditingMsg] = useState<Message | null>(null);
+	const [savingEdit, setSavingEdit] = useState(false);
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -206,7 +209,38 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (others.length) sendFiles(others, 'Files');
 	};
 
-	const handleEnterSend = () => {
+	const startEditing = (msg: Message) => {
+		if (!canEditMessage(msg, user?._id)) {
+			toast.error('Messages can only be edited within 15 minutes');
+			return;
+		}
+		setEditingMsg(msg);
+		setNewMessage(msg.content);
+		setTimeout(() => messageInputRef.current?.focus(), 0);
+	};
+
+	const cancelEditing = () => {
+		setEditingMsg(null);
+		setNewMessage('');
+	};
+
+	const handleEnterSend = async () => {
+		if (editingMsg) {
+			const trimmed = newMessage.trim();
+			if (!trimmed || savingEdit) return;
+			if (trimmed === editingMsg.content.trim()) {
+				cancelEditing();
+				return;
+			}
+			setSavingEdit(true);
+			const ok = await editMessage(editingMsg._id, trimmed);
+			setSavingEdit(false);
+			if (ok) {
+				cancelEditing();
+				messageInputRef.current?.focus();
+			}
+			return;
+		}
 		sendStagedFiles();
 		if (newMessage.trim()) {
 			send(newMessage);
@@ -281,8 +315,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const editable = canEditMessage(msg, user?._id);
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`group flex items-center gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									{editable && !recording && (
+										<DropdownMenu>
+											<DropdownMenuTrigger asChild>
+												<button
+													type='button'
+													aria-label='Message actions'
+													className='flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-gray-400 opacity-70 transition-opacity hover:bg-gray-200/70 hover:text-gray-700 focus:opacity-100 data-[state=open]:opacity-100 md:opacity-0 md:group-hover:opacity-100'
+												>
+													<MoreVertical className='h-4 w-4' />
+												</button>
+											</DropdownMenuTrigger>
+											<DropdownMenuContent align='end' className='w-32 rounded-xl border-gray-200 p-1 shadow-lg'>
+												<DropdownMenuItem onSelect={() => startEditing(msg)} className='cursor-pointer gap-2 rounded-lg px-2.5 py-1.5 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+													<Pencil className='h-3.5 w-3.5 text-purple-600' />
+													Edit
+												</DropdownMenuItem>
+											</DropdownMenuContent>
+										</DropdownMenu>
+									)}
 									<div
 										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
@@ -309,6 +363,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{msg.editedAt && <span className='italic'>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
@@ -385,18 +440,36 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						))}
 					</div>
 				)}
+				{editingMsg && (
+					<div className='mb-2 flex items-center justify-between gap-2 rounded-lg border-l-4 border-[#641368] bg-purple-50/80 px-3 py-1.5'>
+						<div className='min-w-0 flex-1'>
+							<p className='text-xs font-semibold text-[#641368]'>Editing message</p>
+							<p className='truncate text-xs text-gray-600'>{editingMsg.content}</p>
+						</div>
+						<button type='button' aria-label='Cancel editing' onClick={cancelEditing} className='rounded-full p-1 text-gray-500 hover:bg-purple-100 hover:text-gray-800'>
+							<X className='h-4 w-4' />
+						</button>
+					</div>
+				)}
 				<ChatComposer
 					textareaRef={messageInputRef}
-					placeholder='Type a message'
-					disabled={!partner}
+					placeholder={editingMsg ? 'Edit message' : 'Type a message'}
+					disabled={!partner || savingEdit}
 					value={newMessage}
 					onChange={(e) => {
 						setNewMessage(e.target.value);
-						if (e.target.value.trim()) notifyTyping();
+						if (e.target.value.trim() && !editingMsg) notifyTyping();
+					}}
+					onKeyDown={(e) => {
+						if (e.key === 'Escape' && editingMsg) {
+							e.preventDefault();
+							cancelEditing();
+						}
 					}}
 					onSend={handleEnterSend}
-					onPaste={handlePaste}
+					onPaste={editingMsg ? undefined : handlePaste}
 					leading={
+						editingMsg ? undefined : (
 						<>
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
@@ -434,9 +507,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 								</>
 							)}
 						</>
+						)
 					}
 					action={
-						recording ? (
+						editingMsg ? (
+							<Button type='button' aria-label='Save edit' title='Save edit' disabled={!newMessage.trim() || savingEdit} onClick={handleEnterSend} className={composerActionClass}>
+								<Check />
+							</Button>
+						) : recording ? (
 							<Button type='button' aria-label='Send voice message' title='Send voice message' onClick={() => stopRecording(true)} className={composerActionClass}>
 								<MdSend className='ml-0.5' />
 							</Button>
