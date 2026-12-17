@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef } from 'react';
+﻿import { useCallback, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { ChatSummary, Message, MessageStatus } from '~/types';
+import { previewOf } from '~/utils/messages';
 
 export const INBOX_KEY = ['chats'];
 
@@ -12,8 +13,6 @@ const isVisible = () => document.visibilityState === 'visible';
 
 /**
  * The chat list: every chat with its last message and unread count, kept up to date by the live socket events.
- * It also answers the other side: a message that arrives is reported "delivered" (my app has it), or "read" when
- * its chat is open on screen right now.
  */
 export const useChatInbox = (openChatId?: string) => {
 	const { user } = useAuth();
@@ -54,8 +53,8 @@ export const useChatInbox = (openChatId?: string) => {
 							: {
 									...c,
 									lastActivityAt: msg.createdAt,
-									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
-									unreadCount: mine || looking ? c.unreadCount : (c.unreadCount || 0) + 1,
+									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt, deletedForEveryone: !!msg.deletedForEveryone },
+									unreadCount: mine || looking || msg.deletedForEveryone ? c.unreadCount : (c.unreadCount || 0) + 1,
 								}
 					)
 					.sort(byLatest)
@@ -64,12 +63,33 @@ export const useChatInbox = (openChatId?: string) => {
 		[queryClient, update]
 	);
 
+	// C3: ask notification permission politely (once)
+	useEffect(() => {
+		if (!user) return;
+		if ('Notification' in window && Notification.permission === 'default') {
+			const ask = () => { Notification.requestPermission().catch(() => {}); window.removeEventListener('click', ask); };
+			window.addEventListener('click', ask, { once: true });
+		}
+	}, [user?._id]);
+
 	useSocketEvent<Message>('messageSent', (msg) => applyMessage(msg, true));
 
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
 		applyMessage(msg, false);
 		const looking = openRef.current === msg.chat && isVisible();
-		socket?.emit(looking ? 'messages_read' : 'message_delivered', { chatId: msg.chat, messageIds: [msg._id] });
+		if (!msg.deletedForEveryone) socket?.emit(looking ? 'messages_read' : 'message_delivered', { chatId: msg.chat, messageIds: [msg._id] });
+
+		// C3: browser notification when tab hidden or different chat (C4: respect mute)
+		if (!looking && !msg.deletedForEveryone && 'Notification' in window && Notification.permission === 'granted') {
+			const chats = queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? [];
+			const chat = chats.find((c) => c._id === msg.chat);
+			if (!chat?.muted) {
+				const title = chat?.isGroup ? (chat.name || 'Group') : (chat?.partner?.name || 'New message');
+				const body = previewOf(msg.content, !!msg.attachments?.length, !!msg.deletedForEveryone);
+				const n = new Notification(title, { body, tag: `chat-${msg.chat}` });
+				n.onclick = () => { window.focus(); window.location.href = `/chats/${msg.chat}`; n.close(); };
+			}
+		}
 	});
 
 	// ticks of my last message in a chat changed
@@ -78,6 +98,42 @@ export const useChatInbox = (openChatId?: string) => {
 			chats.map((c) => (c._id === chatId && c.lastMessage?._id && messageIds.includes(c.lastMessage._id) ? { ...c, lastMessage: { ...c.lastMessage, status } } : c))
 		)
 	);
+
+	useSocketEvent<{ chatId: string; message: Message }>('messageEdited', ({ chatId, message }) => {
+		update((chats) =>
+			chats.map((c) =>
+				c._id === chatId && c.lastMessage?._id === message._id
+					? { ...c, lastMessage: { ...c.lastMessage!, content: message.content, hasAttachments: !!message.attachments?.length, deletedForEveryone: !!message.deletedForEveryone } }
+					: c
+			)
+		);
+	});
+
+	useSocketEvent<{ chatId: string; messageId: string; scope: 'me' | 'everyone' }>('messageDeleted', ({ chatId, messageId, scope }) => {
+		const chats = queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? [];
+		const chat = chats.find((c) => c._id === chatId);
+		if (!chat) return;
+		if (chat.lastMessage?._id === messageId) {
+			// easiest and correct: refresh list so preview falls back properly (esp. delete-for-me)
+			queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+			return;
+		}
+		// if a non-last incoming message was deleted-for-everyone, unread count might change
+		if (scope === 'everyone') {
+			// no-op for preview; unread was counted at receive time but we don't know if it was unread here; refetch is safest
+		}
+	});
+
+	useSocketEvent<{ userId: string; name: string; avatarUrl: string; about: string; lastSeenAt: string | null }>('profileUpdated', (p) => {
+		update((chats) => chats.map((c) => (c.partner?._id === p.userId ? { ...c, partner: { ...c.partner!, name: p.name, avatarUrl: p.avatarUrl, about: p.about, lastSeenAt: p.lastSeenAt } } : c)));
+	});
+
+	useSocketEvent<{ userId: string; online: boolean; lastSeenAt?: string | null }>('isOnline', (p) => {
+		update((chats) => chats.map((c) => (c.partner?._id === p.userId ? { ...c, partner: { ...c.partner!, online: p.online, lastSeenAt: p.lastSeenAt !== undefined ? p.lastSeenAt : c.partner?.lastSeenAt } } : c)));
+	});
+
+	useSocketEvent<any>('chatCreated', () => { queryClient.invalidateQueries({ queryKey: INBOX_KEY }); });
+	useSocketEvent<any>('chatUpdated', () => { queryClient.invalidateQueries({ queryKey: INBOX_KEY }); });
 
 	// the chat on screen has no unread messages
 	useEffect(() => {

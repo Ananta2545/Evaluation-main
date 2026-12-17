@@ -7,8 +7,11 @@ const setupSocket = require('../src/socket');
 
 // Boots the whole server on a throw-away in-memory MongoDB and a random port
 const startTestServer = async () => {
-	const mongod = await MongoMemoryServer.create();
-	await mongoose.connect(mongod.getUri());
+	const externalMongo = process.env.MONGO_URI_TEST;
+	const uri = externalMongo ? `${externalMongo}-${Date.now()}-${Math.random().toString(36).slice(2,8)}` : null;
+	const mongod = uri ? null : await MongoMemoryServer.create();
+	if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
+	await mongoose.connect(uri || mongod.getUri());
 	const server = http.createServer(createApp());
 	const io = setupSocket(server);
 	await new Promise((r) => server.listen(0, r));
@@ -49,8 +52,9 @@ const startTestServer = async () => {
 		sockets.forEach((s) => s.close());
 		io.close();
 		await new Promise((r) => server.close(r));
+		if (externalMongo) await mongoose.connection.dropDatabase().catch(() => {});
 		await mongoose.disconnect();
-		await mongod.stop();
+		if (mongod) await mongod.stop();
 	};
 
 	return { url, api, register, socketFor, waitFor, stop };
