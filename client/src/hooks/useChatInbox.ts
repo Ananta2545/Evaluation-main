@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { ChatSummary, Message, MessageStatus } from '~/types';
+import type { ChatSummary, Message, MessageStatus, User } from '~/types';
 
 export const INBOX_KEY = ['chats'];
 
@@ -89,6 +89,18 @@ export const useChatInbox = (openChatId?: string) => {
 			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev) =>
 				prev && prev.partner?._id === userId ? { ...prev, partner: { ...prev.partner, lastSeenAt } } : prev
 			);
+		}
+	});
+
+	// A chat partner changed their profile: refresh list + header without a reload.
+	useSocketEvent<User>('profileUpdated', (changed) => {
+		const patch = (c: ChatSummary) =>
+			c.partner?._id === changed._id
+				? { ...c, partner: { ...c.partner, name: changed.name, avatarUrl: changed.avatarUrl, about: changed.about } }
+				: c;
+		update((chats) => chats.map(patch));
+		if (openRef.current) {
+			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev) => (prev ? patch(prev) : prev));
 		}
 	});
 

@@ -34,4 +34,14 @@ const attachmentUpload = multer({
 	fileFilter: (_req, file, cb) => (KIND_BY_MIME(file.mimetype) ? cb(null, true) : cb(new HttpError(400, `"${file.originalname}": this type of file can't be sent`))),
 }).array('files', MAX_FILES);
 
-module.exports = { attachmentUpload, kindOfMime: (m) => KIND_BY_MIME(m) || 'file', UPLOAD_DIR };
+const avatarUpload = multer({
+	storage,
+	limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+	fileFilter: (_req, file, cb) => {
+		const kind = KIND_BY_MIME(file.mimetype);
+		if (kind === 'image') return cb(null, true);
+		cb(new HttpError(400, 'Avatar must be an image file (PNG, JPG, GIF, WEBP)'));
+	},
+}).single('avatar');
+
+module.exports = { attachmentUpload, avatarUpload, kindOfMime: (m) => KIND_BY_MIME(m) || 'file', UPLOAD_DIR };

@@ -1,4 +1,5 @@
 import { CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
+import { MdPerson } from 'react-icons/md';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
@@ -6,6 +7,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { formatListTime } from '~/utils/format';
 import { previewOf } from '~/utils/messages';
+import { ProfileDialog } from '~/components/ProfileDialog';
 
 type Filter = 'all' | 'unread';
 
@@ -75,6 +77,7 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 	const { logout } = useAuth();
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<Filter>('all');
+	const [showProfile, setShowProfile] = useState(false);
 	const listRef = useRef<HTMLDivElement>(null);
 	useLayoutEffect(() => {
 		if (listRef.current) listRef.current.scrollTop = savedListScrollTop;
@@ -95,6 +98,9 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 		<aside className={`${chatId ? 'hidden md:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col border-r border-gray-200 bg-white md:w-[340px] lg:w-[380px]`}>
 			<div className='flex items-center gap-2 px-4 pb-2 pt-4'>
 				<h1 className='flex-1 text-[22px] font-bold text-[#641368]'>Chats</h1>
+				<button type='button' aria-label='Edit profile' title='Edit profile' onClick={() => setShowProfile(true)} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
+					<MdPerson size={22} />
+				</button>
 				<button type='button' aria-label='New chat' title='New chat' onClick={onNewChat} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<MessageSquarePlus size={22} />
 				</button>
@@ -179,6 +185,7 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 					</div>
 				)}
 			</div>
+			{showProfile && <ProfileDialog onClose={() => setShowProfile(false)} />}
 		</aside>
 	);
 };

@@ -6,16 +6,18 @@ import clsx from 'clsx';
 import ChatList from '~/components/ChatList';
 import { ConversationView } from '~/components/ConversationView';
 import { NewChatDialog } from '~/components/NewChatDialog';
+import { useAuth } from '~/context/AuthContext';
 import { useSocketEvent } from '~/context/SocketContext';
 import { useChatInbox } from '~/hooks/useChatInbox';
 import { api } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, User } from '~/types';
 
 const TYPING_TIMEOUT_MS = 6000;
 
 /** The whole app after login: the chat list on the left, the open chat on the right (one at a time on a phone) */
 export const ChatsPage = () => {
 	const { chatId } = useParams();
+	const { user, setUser } = useAuth();
 	const { chats, loading } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
@@ -27,6 +29,9 @@ export const ChatsPage = () => {
 	});
 	useSocketEvent<{ chatId: string }>('stopTyping', ({ chatId: id }) => setTyping((prev) => ({ ...prev, [id]: false })));
 	useSocketEvent<{ chat: string }>('newMessageReceived', ({ chat: id }) => setTyping((prev) => ({ ...prev, [id]: false })));
+	useSocketEvent<User>('profileUpdated', (changed) => {
+		if (changed._id === user?._id) setUser(changed);
+	});
 
 	const fromList = chats.find((c) => c._id === chatId);
 	// a link to a chat that is not in the list (yet): ask the server
