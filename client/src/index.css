@@ -156,3 +156,53 @@ html, body, #root { height: 100%; }
 	}
 }
 
+@media (prefers-reduced-motion: no-preference) {
+	[role="dialog"].photo-dialog[data-state='open'] {
+		animation: photo-dialog-in 220ms ease-out;
+	}
+	[role="dialog"].photo-dialog[data-state='closed'] {
+		animation: photo-dialog-in 160ms ease-in reverse;
+	}
+	.photo-sent {
+		animation: photo-arrival 320ms ease-out 120ms backwards;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[role="dialog"].photo-dialog[data-state] { animation: none; }
+}
+
+@keyframes photo-dialog-in {
+	from { opacity: 0; transform: translate(-50%, -48%) scale(.97); }
+	to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+@keyframes photo-arrival {
+	from { opacity: 0; transform: translateY(10px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+
+/* Keep all five slots, including the add button, in the preview. */
+.photo-dialog .photo-strip > button {
+	width: min(4rem, (100% - 2rem) / 5);
+	height: auto;
+	aspect-ratio: 1;
+}
+
+.photo-dialog .photo-stage {
+	height: clamp(8rem, 95dvh - 22rem, 45dvh);
+}
+
+@media (min-width: 520px) and (max-height: 540px) {
+	[role='dialog'].photo-dialog {
+		grid-template-columns: minmax(0, 1fr) minmax(16rem, 1fr);
+		gap: .75rem;
+		padding: .75rem;
+	}
+	.photo-dialog > :first-child { grid-column: 1 / -1; }
+	.photo-dialog .photo-stage {
+		grid-row: 2 / 4;
+		height: min(95dvh - 5rem, 20rem);
+	}
+	.photo-dialog .photo-strip { align-self: end; }
+}

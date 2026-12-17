@@ -136,3 +136,48 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+function postPhotos(token, content, names) {
+	const form = new FormData();
+	form.append('chatId', chatId);
+	if (content !== undefined) form.append('content', content);
+	const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+	for (const name of names) form.append('files', new Blob([pixel], { type: 'image/png' }), name);
+	return fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+}
+
+test('both users get one caption with the photos live and after reloading history and inbox', async () => {
+	const a = await t.socketFor(ann.token);
+	const b = await t.socketFor(bob.token);
+	const sent = t.waitFor(a, 'messageSent');
+	const received = t.waitFor(b, 'newMessageReceived');
+	const names = ['garden.png', 'lake.png'];
+	const res = await postPhotos(ann.token, '  Sunday walk 🌿  ', names);
+	assert.equal(res.status, 201);
+	const { message } = await res.json();
+	for (const event of await Promise.all([sent, received])) {
+		assert.equal(event._id, message._id);
+		assert.equal(event.content, 'Sunday walk 🌿');
+		assert.deepEqual(event.attachments.map((file) => file.name), names);
+	}
+	for (const { token } of [ann, bob]) {
+		const history = (await t.api('GET', `/messages/${chatId}`, { token })).body.messages;
+		assert.equal(history.at(-1).content, 'Sunday walk 🌿');
+		assert.equal(history.at(-1).attachments.length, 2);
+		const { lastMessage } = (await t.api('GET', '/chats', { token })).body.chats[0];
+		assert.equal(lastMessage._id, message._id);
+		assert.equal(lastMessage.content, 'Sunday walk 🌿');
+		assert.equal(lastMessage.hasAttachments, true);
+	}
+});
+
+test('a photo can be sent without a caption', async () => {
+	const res = await postPhotos(ann.token, undefined, ['photo.png']);
+	assert.equal(res.status, 201);
+	assert.equal((await res.json()).message.content, '');
+});
+
+test('a caption alone cannot be uploaded and outsiders cannot post captioned photos', async () => {
+	assert.equal((await postPhotos(ann.token, 'No photo', [])).status, 400);
+	assert.equal((await postPhotos(cat.token, 'Not a participant', ['photo.png'])).status, 404);
+});
