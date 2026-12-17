@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, setReaction, advanceStatus } = require('../services/messageService');
+const { createMessage, setReaction, editMessage, deleteMessage, advanceStatus } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -21,9 +21,13 @@ const partnerIdsOf = async (userId) => {
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
  *   reactToMessage { chatId, messageId, emoji }  set/change/remove my reaction; ack has the updated message
+ *   editMessage { chatId, messageId, content }  sender only, within 15 minutes; ack has the updated message
+ *   deleteMessage { chatId, messageId, mode }   mode = "me" or "everyone" (sender only, within 15 minutes)
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messageReaction                           a message's reactions changed (to both people in the chat)
+ *   messageEdited                            a message's text changed (to both people in the chat)
+ *   messageDeleted                           a message was deleted (placeholder + chat-list preview)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
@@ -84,6 +88,42 @@ const setupSocket = (httpServer) => {
 			} catch (err) {
 				console.error('[socket] reactToMessage failed:', err.message);
 				reply({ ok: false, error: err.status ? err.message : 'Could not save the reaction' });
+			}
+		});
+
+		socket.on('editMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const message = await editMessage({
+					chatId: chat._id,
+					messageId: payload.messageId,
+					userId: me,
+					content: payload.content,
+				});
+				reply({ ok: true, message });
+			} catch (err) {
+				console.error('[socket] editMessage failed:', err.message);
+				reply({ ok: false, error: err.status ? err.message : 'Could not edit the message' });
+			}
+		});
+
+		socket.on('deleteMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const result = await deleteMessage({
+					chatId: chat._id,
+					messageId: payload.messageId,
+					userId: me,
+					mode: payload.mode || 'me',
+				});
+				reply({ ok: true, ...result });
+			} catch (err) {
+				console.error('[socket] deleteMessage failed:', err.message);
+				reply({ ok: false, error: err.status ? err.message : 'Could not delete the message' });
 			}
 		});
 

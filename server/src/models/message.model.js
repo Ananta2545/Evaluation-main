@@ -29,9 +29,14 @@ const messageSchema = new Schema(
 		attachments: { type: [attachmentSchema], default: [] },
 		reactions: { type: [reactionSchema], default: [] },
 		replyTo: { type: Schema.Types.ObjectId, ref: 'Message', default: null },
-		// Set by message deletion (B3); reply previews show "Message deleted" when either flag is set
+		// Deletion (B3): `deletedFor` is the per-user "delete for me" list; `isDeleted` is "delete for everyone".
+		// Reply previews show "Message deleted" when a message is globally deleted or hidden for the viewer.
+		deletedFor: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+		deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 		deletedAt: { type: Date, default: null },
 		isDeleted: { type: Boolean, default: false },
+		// Editing (B4): text edits are sender only, within 15 minutes. `editedAt` marks the bubble as "edited".
+		editedAt: { type: Date, default: null },
 		// Extension point: new kinds of message (reply, system notice, ...) get a new type
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)

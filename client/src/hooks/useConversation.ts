@@ -82,7 +82,7 @@ export const useConversation = (chatId: string) => {
     setLoadingOlder(true);
     try {
       const { data } = await api.get(`/messages/${chatId}`, {
-        params: { before: oldest._id, limit: 10 },
+        params: { before: oldest._id },
       });
       const older = (data.messages as Message[]) || [];
       if (older.length) {
@@ -153,6 +153,138 @@ export const useConversation = (chatId: string) => {
     if (msg.chat !== chatId) return;
     setMessages((prev) => mergeMessages(prev, [msg]));
   });
+
+  useSocketEvent<Message>("messageEdited", (msg) => {
+    if (msg.chat !== chatId) return;
+    setMessages((prev) => mergeMessages(prev, [msg]));
+  });
+
+  useSocketEvent<{
+    chatId: string;
+    messageId: string;
+    mode: "me" | "everyone";
+    message?: Message;
+  }>("messageDeleted", ({ chatId: deletedChat, messageId, mode, message }) => {
+    if (deletedChat !== chatId) return;
+    if (mode === "me") {
+      setMessages((prev) => prev.filter((m) => m._id !== messageId));
+    } else if (message) {
+      setMessages((prev) => mergeMessages(prev, [message]));
+    } else {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m._id === messageId
+            ? { ...m, isDeleted: true, content: "", attachments: [], reactions: [] }
+            : m,
+        ),
+      );
+    }
+  });
+
+  /** Edit my own message's text (sender only, within the server's 15-minute window). */
+  const editMessage = useCallback(
+    async (messageId: string, content: string): Promise<boolean> => {
+      const text = content.trim();
+      if (!text) {
+        toast.error("Message cannot be empty");
+        return false;
+      }
+      try {
+        const apply = (updated: Message) =>
+          setMessages((prev) => mergeMessages(prev, [updated]));
+        if (socket) {
+          const res = await new Promise<{
+            ok: boolean;
+            message?: Message;
+            error?: string;
+          }>((resolve) => {
+            socket
+              .timeout(SEND_TIMEOUT_MS)
+              .emit(
+                "editMessage",
+                { chatId, messageId, content: text },
+                (
+                  err: Error | null,
+                  answer?: { ok: boolean; message?: Message; error?: string },
+                ) =>
+                  resolve(
+                    err
+                      ? { ok: false, error: "Could not edit the message" }
+                      : answer || { ok: false },
+                  ),
+              );
+          });
+          if (!res.ok) {
+            toast.error(res.error || "Could not edit the message");
+            return false;
+          }
+          if (res.message) apply(res.message);
+          return true;
+        }
+        const { data } = await api.put(`/messages/${messageId}`, {
+          content: text,
+        });
+        apply(data.message as Message);
+        return true;
+      } catch (err) {
+        toast.error(errorMessage(err, "Could not edit the message"));
+        return false;
+      }
+    },
+    [socket, chatId],
+  );
+
+  /** Delete for me (anyone) or delete for everyone (sender, within the server's 15-minute window). */
+  const deleteMessage = useCallback(
+    async (messageId: string, mode: "me" | "everyone") => {
+      try {
+        const apply = (result: { message?: Message }) => {
+          if (mode === "me")
+            setMessages((prev) => prev.filter((m) => m._id !== messageId));
+          else if (result.message)
+            setMessages((prev) => mergeMessages(prev, [result.message!]));
+        };
+        if (socket) {
+          const res = await new Promise<{
+            ok: boolean;
+            message?: Message;
+            error?: string;
+          }>((resolve) => {
+            socket
+              .timeout(SEND_TIMEOUT_MS)
+              .emit(
+                "deleteMessage",
+                { chatId, messageId, mode },
+                (
+                  err: Error | null,
+                  answer?: { ok: boolean; message?: Message; error?: string },
+                ) =>
+                  resolve(
+                    err
+                      ? { ok: false, error: "Could not delete the message" }
+                      : answer || { ok: false },
+                  ),
+              );
+          });
+          if (!res.ok) {
+            toast.error(res.error || "Could not delete the message");
+            return false;
+          }
+          apply(res);
+          return true;
+        }
+        const { data } = await api.delete(`/messages/${messageId}`, {
+          data: { mode },
+        });
+        apply(data);
+        return true;
+      } catch (err) {
+        toast.error(errorMessage(err, "Could not delete the message"));
+        return false;
+      }
+    },
+    [socket, chatId],
+  );
 
   /** Set, change or remove my reaction on a message (empty emoji removes it). */
   const toggleReaction = useCallback(
@@ -350,6 +482,8 @@ export const useConversation = (chatId: string) => {
     sendFiles,
     retry,
     toggleReaction,
+    editMessage,
+    deleteMessage,
     notifyTyping,
     hasMore,
     loadingOlder,

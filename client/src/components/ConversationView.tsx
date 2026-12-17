@@ -1,4 +1,4 @@
-import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle, Reply, X } from "lucide-react";
+import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle, Pencil, Reply, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   MdArrowBack,
@@ -44,6 +44,9 @@ import { fileFormat } from "~/utils/files";
 import { formatClock, formatLastSeen } from "~/utils/format";
 
 const MAX_STAGED = 5;
+// Keep in sync with server/src/services/messageService.js (B3/B4).
+const DELETE_FOR_EVERYONE_WINDOW_MS = 15 * 60 * 1000;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const personPic = "/assets/person.jpg";
 const QUICK_REACTIONS = ["❤️", "😂", "👍", "😮", "😢", "🙏"];
 const MORE_REACTIONS = [
@@ -71,6 +74,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     sendFiles,
     retry,
     toggleReaction,
+    editMessage,
+    deleteMessage,
     notifyTyping,
     hasMore,
     loadingOlder,
@@ -90,10 +95,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   const [newMessage, setNewMessage] = useState("");
   const [newMessageCount, setNewMessageCount] = useState(0);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(
+    null,
+  );
   const replyToRef = useRef<Message | null>(null);
   useEffect(() => {
     replyToRef.current = replyTo;
   }, [replyTo]);
+
+  // If the message being edited disappears (deleted here or in another tab), close the editor.
+  useEffect(() => {
+    if (
+      editing &&
+      !messages.some((m) => m._id === editing.id && !m.isDeleted)
+    )
+      setEditing(null);
+  }, [messages, editing]);
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    const saved = await editMessage(editing.id, editing.text);
+    if (saved) setEditing(null);
+  };
   const partner = chat.partner;
   const me = user?._id || "";
   const [reactionMenu, setReactionMenu] = useState<{
@@ -175,6 +198,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   // Hover shows the quick picker; on touch, a long-press (or right-click) opens the same emoji choices in a popup.
   const openReactionMenu = (id: string, x: number, y: number) => {
     clearLongPress();
+    if (messages.find((m) => m._id === id)?.isDeleted) return;
     setReactionMenu({
       messageId: id,
       x: Math.max(8, Math.min(x, window.innerWidth - 232)),
@@ -182,7 +206,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     });
   };
   const onMessageTouchStart = (id: string) => (e: React.TouchEvent) => {
-    if ((e.target as HTMLElement).closest("button")) return;
+    if ((e.target as HTMLElement).closest("button, textarea, input")) return;
     const touch = e.touches[0];
     if (!touch) return;
     clearLongPress();
@@ -192,7 +216,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     );
   };
   const onMessageContextMenu = (id: string) => (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest("button")) return;
+    if ((e.target as HTMLElement).closest("button, textarea, input")) return;
     e.preventDefault();
     openReactionMenu(id, e.clientX, e.clientY);
   };
@@ -591,7 +615,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
               const continuesGroup =
                 !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
               const showTail = !continuesGroup;
-              const canReact = msg.status !== "sending" && msg.status !== "failed";
+              const isDeleted = !!msg.isDeleted;
+              const saved = msg.status !== "sending" && msg.status !== "failed";
+              const canReact = saved && !isDeleted;
+              const canDeleteForEveryone =
+                isUserMessage &&
+                saved &&
+                !isDeleted &&
+                Date.now() - new Date(msg.createdAt).getTime() <=
+                  DELETE_FOR_EVERYONE_WINDOW_MS;
+              const canEdit =
+                isUserMessage &&
+                saved &&
+                !isDeleted &&
+                Date.now() - new Date(msg.createdAt).getTime() <=
+                  EDIT_WINDOW_MS;
               return (
                 <div
                   className={`group flex ${isUserMessage ? "justify-end" : "justify-start"} ${continuesGroup ? "!mt-1" : ""}`}
@@ -665,6 +703,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                           />
                         </svg>
                       ))}
+                    {isDeleted ? (
+                      <p className="py-1 text-sm italic text-gray-500">
+                        This message was deleted
+                      </p>
+                    ) : (
+                      <>
                     {msg.replyTo && (
                       <button
                         type="button"
@@ -696,40 +740,115 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                         />
                       </div>
                     ))}
-                    {/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-                    {msg.content && (
-                      <LinkifiedText
-                        className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base"
-                        text={msg.content.trim()}
-                      />
+                    {editing?.id === msg._id ? (
+                      <div className="w-64 max-w-full sm:w-80">
+                        <textarea
+                          aria-label="Edit message"
+                          autoFocus
+                          rows={3}
+                          maxLength={4000}
+                          value={editing.text}
+                          onChange={(e) =>
+                            setEditing({ id: msg._id, text: e.target.value })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              void saveEdit();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setEditing(null);
+                            }
+                          }}
+                          className="w-full resize-none rounded-md border border-purple-200 bg-white p-2 text-sm text-gray-900 outline-none focus:ring-2 focus:ring-[#641368]"
+                        />
+                        <div className="mt-1 flex justify-end gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setEditing(null)}
+                            className="rounded px-2 py-1 text-gray-600 hover:bg-black/5"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void saveEdit()}
+                            disabled={!editing.text.trim()}
+                            className="rounded bg-[#641368] px-2 py-1 font-medium text-white disabled:opacity-50"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* A very long word (or link) breaks inside the bubble instead of running out of it */
+                      msg.content && (
+                        <LinkifiedText
+                          className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base"
+                          text={msg.content.trim()}
+                        />
+                      )
+                    )}
+                      </>
                     )}
                     <p
                       className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? "text-black/60" : "text-gray-400"}`}
                     >
                       <span>{formatClock(msg.createdAt)}</span>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label="Reply to this message"
-                            title="Reply"
-                            className="-my-1 rounded p-1 text-gray-500 hover:bg-black/5"
-                          >
-                            <Reply className="h-3.5 w-3.5" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent side="top" align="end" className="w-32 rounded-lg p-1 text-sm">
-                          <DropdownMenuItem
-                            className="cursor-pointer gap-2 rounded px-2 py-1.5"
-                            onSelect={() => {
-                              setReplyTo(msg);
-                              messageInputRef.current?.focus();
-                            }}
-                          >
-                            <Reply size={16} /> Reply
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                      {msg.editedAt && <span title="Edited">edited</span>}
+                      {saved && !isDeleted && (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label="Message actions"
+                              title="Message actions"
+                              className="-my-1 rounded p-1 text-gray-500 hover:bg-black/5"
+                            >
+                              <Reply className="h-3.5 w-3.5" />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent side="top" align="end" className="w-48 rounded-lg p-1 text-sm">
+                            <DropdownMenuItem
+                              className="cursor-pointer gap-2 rounded px-2 py-1.5"
+                              onSelect={() => {
+                                setReplyTo(msg);
+                                messageInputRef.current?.focus();
+                              }}
+                            >
+                              <Reply size={16} /> Reply
+                            </DropdownMenuItem>
+                            {isUserMessage && (
+                              <>
+                                {canEdit && (
+                                  <DropdownMenuItem
+                                    className="cursor-pointer gap-2 rounded px-2 py-1.5"
+                                    onSelect={() =>
+                                      setEditing({ id: msg._id, text: msg.content })
+                                    }
+                                  >
+                                    <Pencil size={16} /> Edit
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuItem
+                                  className="cursor-pointer gap-2 rounded px-2 py-1.5"
+                                  onSelect={() => void deleteMessage(msg._id, "me")}
+                                >
+                                  <MdDelete size={16} /> Delete for me
+                                </DropdownMenuItem>
+                                {canDeleteForEveryone && (
+                                  <DropdownMenuItem
+                                    className="cursor-pointer gap-2 rounded px-2 py-1.5 text-red-600 focus:text-red-700"
+                                    onSelect={() => void deleteMessage(msg._id, "everyone")}
+                                  >
+                                    <MdDelete size={16} /> Delete for everyone
+                                  </DropdownMenuItem>
+                                )}
+                              </>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
                       {isUserMessage && (
                         <span>
                           {msg.status === "sending" && (

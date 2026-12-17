@@ -1,12 +1,34 @@
+const fs = require('fs');
+const path = require('path');
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
-const { toMessageDto } = require('../utils/messageDto');
+const { toMessageDto, DELETED_PREVIEW } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
 const HttpError = require('../utils/httpError');
+const { UPLOAD_DIR } = require('../middleware/upload');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+
+// Documented limits: editing and "delete for everyone" are sender only, within 15 minutes of creation.
+// "Delete for me" has no time limit.
+const MUTATION_WINDOW_MS = 15 * 60 * 1000;
+const DELETE_FOR_EVERYONE_WINDOW_MS = MUTATION_WINDOW_MS;
+const EDIT_WINDOW_MS = MUTATION_WINDOW_MS;
+
+const replyFields = 'content attachments sender type deletedAt isDeleted deletedFor';
+
+/** Only unlink files we saved ourselves under /uploads, never a path from user input. */
+const removeAttachments = async (attachments = []) => {
+	for (const attachment of attachments) {
+		const url = String(attachment?.url || '');
+		if (!url.startsWith('/uploads/')) continue;
+		const name = path.basename(url);
+		if (!/^[a-f0-9-]{36}(\.[a-z0-9]{1,8})?$/i.test(name)) continue;
+		await fs.promises.unlink(path.join(UPLOAD_DIR, name)).catch(() => {});
+	}
+};
 
 /**
  * Saves a message and delivers it live.
@@ -34,12 +56,11 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
 	}
 
-	await message.populate('replyTo', 'content attachments sender type deletedAt isDeleted');
-	const dto = toMessageDto(message);
+	await message.populate('replyTo', replyFields);
 	const receiverId = otherParticipant(chat, senderId);
-	emitToUser(senderId, 'messageSent', dto);
-	emitToUser(receiverId, 'newMessageReceived', dto);
-	return { message, dto };
+	emitToUser(senderId, 'messageSent', toMessageDto(message, senderId));
+	emitToUser(receiverId, 'newMessageReceived', toMessageDto(message, receiverId));
+	return { message, dto: toMessageDto(message, senderId) };
 };
 
 /**
@@ -52,7 +73,9 @@ const setReaction = async ({ chatId, messageId, userId, emoji = '' }) => {
 	const clean = String(emoji ?? '').trim().slice(0, 16);
 
 	const message = await Message.findOne({ _id: messageId, chat: chatId });
-	if (!message) throw new HttpError(404, 'Message not found in this chat');
+	if (!message || (message.deletedFor || []).some((id) => String(id) === String(userId)))
+		throw new HttpError(404, 'Message not found in this chat');
+	if (message.isDeleted || message.deletedAt) throw new HttpError(400, 'Message was deleted');
 
 	const reactions = message.reactions || [];
 	for (let i = reactions.length - 1; i >= 0; i -= 1) {
@@ -68,15 +91,117 @@ const setReaction = async ({ chatId, messageId, userId, emoji = '' }) => {
 	message.markModified('reactions');
 	await message.save();
 
-	await message.populate('replyTo', 'content attachments sender type deletedAt isDeleted');
-	const dto = toMessageDto(message);
+	await message.populate('replyTo', replyFields);
 	const chat = await Chat.findById(chatId).lean();
 	if (chat) {
-		emitToUser(String(userId), 'messageReaction', dto);
+		emitToUser(String(userId), 'messageReaction', toMessageDto(message, userId));
 		const receiverId = otherParticipant(chat, userId);
-		if (receiverId) emitToUser(receiverId, 'messageReaction', dto);
+		if (receiverId) emitToUser(receiverId, 'messageReaction', toMessageDto(message, receiverId));
+	}
+	return toMessageDto(message, userId);
+};
+
+/**
+ * Edits the text of a message (B4). Sender only, within 15 minutes of `createdAt`; attachments/reactions/replies stay.
+ * Both people get `messageEdited` with their own viewer-specific DTO, so open screens and the chat-list preview update
+ * live, and the new text is what a reload reads from the database.
+ */
+const editMessage = async ({ chatId, messageId, userId, content = '' }) => {
+	if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const clean = String(content ?? '').trim();
+	if (!clean) throw new HttpError(400, 'Message is empty');
+	if (clean.length > 4000) throw new HttpError(400, 'Message is too long (max 4000 characters)');
+
+	const message = await Message.findOne({ _id: messageId, chat: chatId });
+	if (!message || (message.deletedFor || []).some((id) => String(id) === String(userId)))
+		throw new HttpError(404, 'Message not found in this chat');
+	if (message.isDeleted || message.deletedAt) throw new HttpError(400, 'Message was deleted');
+	if (String(message.sender) !== String(userId)) throw new HttpError(403, 'Only the sender can edit this message');
+	if (Date.now() - new Date(message.createdAt).getTime() > EDIT_WINDOW_MS)
+		throw new HttpError(403, 'Messages can only be edited within 15 minutes');
+
+	message.content = clean;
+	message.editedAt = new Date();
+	await message.save();
+
+	await message.populate('replyTo', replyFields);
+	const chat = await Chat.findById(chatId).lean();
+	const dto = toMessageDto(message, userId);
+	emitToUser(String(userId), 'messageEdited', dto);
+	if (chat) {
+		const receiverId = otherParticipant(chat, userId);
+		if (receiverId) emitToUser(receiverId, 'messageEdited', toMessageDto(message, receiverId));
 	}
 	return dto;
+};
+
+/**
+ * Deletes a message for one person, or for everyone (sender only, within 15 minutes).
+ *  - "me": add the user to `deletedFor`; their conversation and chat-list preview show a deleted placeholder, nobody else changes.
+ *  - "everyone": empty the message, mark it deleted and remove its uploaded files from disk; everybody sees a placeholder.
+ * A `messageDeleted` event is pushed to the affected people so open screens and the chat list update without a reload.
+ */
+const deleteMessage = async ({ chatId, messageId, userId, mode = 'me' }) => {
+	if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, 'Invalid message id');
+	if (!['me', 'everyone'].includes(mode)) throw new HttpError(400, 'Unknown delete mode');
+
+	const message = await Message.findOne({ _id: messageId, chat: chatId });
+	if (!message || (message.deletedFor || []).some((id) => String(id) === String(userId)))
+		throw new HttpError(404, 'Message not found in this chat');
+
+	const preview = {
+		_id: String(message._id),
+		content: DELETED_PREVIEW,
+		hasAttachments: false,
+		senderId: String(message.sender),
+		status: message.status,
+		createdAt: message.createdAt,
+	};
+
+	if (mode === 'everyone') {
+		if (String(message.sender) !== String(userId))
+			throw new HttpError(403, 'Only the sender can delete for everyone');
+		const age = Date.now() - new Date(message.createdAt).getTime();
+		if (age > DELETE_FOR_EVERYONE_WINDOW_MS)
+			throw new HttpError(403, 'Delete for everyone is only available for 15 minutes');
+
+		const attachments = (message.attachments || []).map((a) => (typeof a.toObject === 'function' ? a.toObject() : a));
+		message.isDeleted = true;
+		message.deletedAt = new Date();
+		message.deletedBy = userId;
+		message.content = '';
+		message.attachments = [];
+		message.reactions = [];
+		message.markModified('attachments');
+		message.markModified('reactions');
+		await message.save();
+		await removeAttachments(attachments);
+
+		await message.populate('replyTo', replyFields);
+		const chat = await Chat.findById(chatId).lean();
+		const payload = {
+			chatId: String(chatId),
+			messageId: String(message._id),
+			mode,
+			message: toMessageDto(message, userId),
+			preview,
+		};
+		emitToUser(String(userId), 'messageDeleted', payload);
+		if (chat) {
+			const receiverId = otherParticipant(chat, userId);
+			if (receiverId) emitToUser(receiverId, 'messageDeleted', payload);
+		}
+		return payload;
+	}
+
+	if (!(message.deletedFor || []).some((id) => String(id) === String(userId))) {
+		message.deletedFor = [...(message.deletedFor || []), userId];
+		message.markModified('deletedFor');
+		await message.save();
+	}
+	const payload = { chatId: String(chatId), messageId: String(message._id), mode, preview };
+	emitToUser(String(userId), 'messageDeleted', payload);
+	return payload;
 };
 
 /** Moves messages forward to `status` (never backwards) and tells their senders. Returns the ids that changed. */
@@ -103,4 +228,13 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, setReaction, advanceStatus, isOnline };
+module.exports = {
+	createMessage,
+	setReaction,
+	editMessage,
+	deleteMessage,
+	advanceStatus,
+	isOnline,
+	DELETE_FOR_EVERYONE_WINDOW_MS,
+	EDIT_WINDOW_MS,
+};

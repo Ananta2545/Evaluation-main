@@ -6,6 +6,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { isId, requireChatFor, otherParticipant } = require('../utils/chatAccess');
 const { isOnline } = require('../socket/realtime');
+const { DELETED_PREVIEW } = require('../utils/messageDto');
 
 const partnerFields = 'name avatarUrl about lastSeenAt';
 
@@ -59,15 +60,31 @@ const listChats = asyncHandler(async (req, res) => {
 					_id: '$chat',
 					content: { $first: '$content' },
 					hasAttachments: { $first: { $gt: [{ $size: { $ifNull: ['$attachments', []] } }, 0] } },
+					// Globally deleted, or deleted for me: this person sees the deleted preview.
+					deleted: { $first: { $or: [{ $eq: ['$isDeleted', true] }, { $in: [me, { $ifNull: ['$deletedFor', []] }] }] } },
 					messageId: { $first: '$_id' },
-				senderId: { $first: '$sender' },
+					senderId: { $first: '$sender' },
 					status: { $first: '$status' },
 					createdAt: { $first: '$createdAt' },
 				},
 			},
+			{
+				$addFields: {
+					content: { $cond: ['$deleted', DELETED_PREVIEW, '$content'] },
+					hasAttachments: { $cond: ['$deleted', false, '$hasAttachments'] },
+				},
+			},
 		]),
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' } } },
+			{
+				$match: {
+					chat: { $in: chatIds },
+					sender: { $ne: me },
+					status: { $ne: 'read' },
+					isDeleted: { $ne: true },
+					deletedFor: { $ne: me },
+				},
+			},
 			{ $group: { _id: '$chat', count: { $sum: 1 } } },
 		]),
 	]);

@@ -4,9 +4,9 @@ const HttpError = require("../utils/httpError");
 const { requireChatFor } = require("../utils/chatAccess");
 const { toMessageDto } = require("../utils/messageDto");
 const { kindOfMime } = require("../middleware/upload");
-const { createMessage, setReaction, advanceStatus } = require("../services/messageService");
+const { createMessage, setReaction, editMessage, deleteMessage, advanceStatus } = require("../services/messageService");
 
-const DEFAULT_LIMIT = 10;
+const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
@@ -34,10 +34,15 @@ const listMessages = asyncHandler(async (req, res) => {
   const page = await Message.find(filter)
     .sort({ createdAt: -1, _id: -1 })
     .limit(limit + 1)
-    .populate('replyTo', 'content attachments sender type deletedAt isDeleted')
+    .populate('replyTo', 'content attachments sender type deletedAt isDeleted deletedFor')
     .lean();
   const hasMore = page.length > limit;
-  const messages = page.slice(0, limit).reverse().map(toMessageDto);
+  // "Delete for me" is a per-user view: those messages are not returned to this person at all.
+  const messages = page
+    .slice(0, limit)
+    .reverse()
+    .filter((m) => !(m.deletedFor || []).some((id) => String(id) === String(req.user._id)))
+    .map((m) => toMessageDto(m, req.user._id));
   res.json({ success: true, messages, hasMore });
 });
 
@@ -53,6 +58,34 @@ const reactToMessage = asyncHandler(async (req, res) => {
     emoji: req.body?.emoji || '',
   });
   res.json({ success: true, message: dto });
+});
+
+// PUT /api/messages/:messageId { content } — sender only, within 15 minutes (REST fallback for the socket event)
+const editMessageFor = asyncHandler(async (req, res) => {
+  const message = await Message.findOne({ _id: req.params.messageId }, { chat: 1 }).lean();
+  if (!message) throw new HttpError(404, 'Message not found');
+  await requireChatFor(message.chat, req.user._id);
+  const dto = await editMessage({
+    chatId: message.chat,
+    messageId: req.params.messageId,
+    userId: req.user._id,
+    content: req.body?.content || '',
+  });
+  res.json({ success: true, message: dto });
+});
+
+// DELETE /api/messages/:messageId { mode } — "me" always, "everyone" sender only within 15 minutes
+const deleteMessageFor = asyncHandler(async (req, res) => {
+  const message = await Message.findOne({ _id: req.params.messageId }, { chat: 1 }).lean();
+  if (!message) throw new HttpError(404, 'Message not found');
+  await requireChatFor(message.chat, req.user._id);
+  const dto = await deleteMessage({
+    chatId: message.chat,
+    messageId: req.params.messageId,
+    userId: req.user._id,
+    mode: req.body?.mode || 'me',
+  });
+  res.json({ success: true, ...dto });
 });
 
 // PUT /api/messages/read/:chatId: I opened the chat, so everything the other person sent is read
@@ -92,4 +125,4 @@ const sendAttachments = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage, editMessageFor, deleteMessageFor };

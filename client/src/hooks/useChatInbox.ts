@@ -79,6 +79,29 @@ export const useChatInbox = (openChatId?: string) => {
 		)
 	);
 
+	// An edited last message changes the chat-list preview text without moving the chat.
+	useSocketEvent<Message>('messageEdited', (msg) =>
+		update((chats) =>
+			chats.map((c) =>
+				c._id === msg.chat && c.lastMessage?._id === msg._id
+					? { ...c, lastMessage: { ...c.lastMessage, content: msg.content, hasAttachments: !!msg.attachments?.length, status: msg.status } }
+					: c
+			)
+		)
+	);
+
+	// A deleted message becomes the chat-list preview ("This message was deleted").
+	useSocketEvent<{ chatId: string; messageId: string; preview?: ChatSummary['lastMessage'] }>('messageDeleted', ({ chatId, preview }) => {
+		if (!preview) return;
+		update((chats) =>
+			chats.map((c) =>
+				c._id === chatId && c.lastMessage?._id === preview._id
+					? { ...c, lastMessage: { ...c.lastMessage, ...preview } }
+					: c
+			)
+		);
+	});
+
 	// When someone goes offline, remember when they were last seen (shown in chat header).
 	useSocketEvent<{ userId: string; online: boolean; lastSeenAt?: string }>('isOnline', ({ userId, online, lastSeenAt }) => {
 		if (online || !lastSeenAt) return;
