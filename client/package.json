@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsc src/utils/scrollToBottom.ts --outDir .test-dist --module esnext --target es2020 --skipLibCheck && node --test tests/scroll-to-bottom.test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.3.4",
