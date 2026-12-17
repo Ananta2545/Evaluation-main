@@ -17,6 +17,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { PhotoPreview } from '~/components/PhotoPreview';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -166,9 +167,24 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
 
-	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
-		const files = e.target?.files ? Array.from(e.target.files) : [];
+	const [selectedImages, setSelectedImages] = useState<File[]>([]);
+
+	const fileChangeHandler = (
+		e: React.ChangeEvent<HTMLInputElement>,
+		key: string
+	) => {
+		const files = e.target.files ? Array.from(e.target.files): [];
 		e.target.value = '';
+		if (!files.length) return;
+		if (key === 'Images') {
+			if(files.length > MAX_STAGED) {
+				toast.error(
+					`You can only send up to ${MAX_STAGED} images at a time.`
+				);
+			}
+			setSelectedImages(files.slice(0, MAX_STAGED));
+			return;
+		}
 		sendFiles(files, key);
 	};
 
@@ -452,6 +468,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			{/* Image Preview Modal */}
+			{selectedImages.length > 0 && (
+				<PhotoPreview
+					images={selectedImages}
+					onClose={() => setSelectedImages([])}
+					onImagesChange={setSelectedImages}
+				/>
+			)}
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>
