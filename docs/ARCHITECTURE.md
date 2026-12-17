@@ -34,6 +34,8 @@ shared with the delete-for-everyone window). `Message.editedAt` is set and the b
 reactions and the reply quote are unchanged. Both people get `messageEdited`, and the chat-list preview shows the new
 text when the edited message is the last one.
 
+**Reactions (B2):** one emoji per person per message; choosing another replaces it and choosing the active emoji again removes it. Reactions show counts under the bubble and persist on the message. A 450 ms press on a saved message opens the picker on touch, pen, or mouse; moving more than 10 px or releasing before the timer fires cancels it. Hover does not open a reaction picker. `messageReaction` sends viewer-specific updated message DTOs to both participants.
+
 **Search inside a chat (B5):** `GET /messages/:chatId/search?q=&before=&limit=` returns matching messages newest first with
 `total` and `hasMore`; `before` is the id of the last match already loaded, so the client can page further back. A
 compound text index `{ chat: 1, content: 'text' }` scopes the search to one chat; queries shorter than 3 characters (or
@@ -82,6 +84,7 @@ Client → server
 | `typing` / `stopTyping` | `{ chatId }` | |
 | `editMessage` | `{ chatId, messageId, content }` + ack `{ ok, message?, error? }` | sender only, within 15 minutes |
 | `deleteMessage` | `{ chatId, messageId, mode: "me" \| "everyone" }` + ack `{ ok, error? }` | "everyone" sender only, within 15 minutes |
+| `reactToMessage` | `{ chatId, messageId, emoji }` + ack `{ ok, message?, error? }` | set/change/remove my reaction |
 
 Server → client
 
@@ -92,6 +95,7 @@ Server → client
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `messageEdited` | message DTO (with `editedAt`) | both people in the chat |
 | `messageDeleted` | `{ chatId, messageId, mode, preview, message? }` | only the deleter for "me"; both people for "everyone" |
+| `messageReaction` | viewer-specific message DTO with updated reactions | both people in the chat |
 | `chatSettingsUpdated` | `{ chatId, settings: { pinned, muted, archived } }` | the caller's user room, including their other devices |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |

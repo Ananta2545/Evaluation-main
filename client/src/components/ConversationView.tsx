@@ -217,9 +217,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     y: number;
   } | null>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOrigin = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const clearLongPress = () => {
     if (longPressTimer.current) clearTimeout(longPressTimer.current);
     longPressTimer.current = null;
+    longPressOrigin.current = null;
   };
   useEffect(() => () => clearLongPress(), []);
 
@@ -296,30 +298,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     });
   };
 
-  // Hover shows the quick picker; on touch, a long-press (or right-click) opens the same emoji choices in a popup.
+  // Hold a message for 450 ms to open the reaction picker on touch, pen, or mouse.
   const openReactionMenu = (id: string, x: number, y: number) => {
     clearLongPress();
-    if (messages.find((m) => m._id === id)?.isDeleted) return;
+    const message = messages.find((m) => m._id === id);
+    if (!message || message.isDeleted || message.status === "sending" || message.status === "failed") return;
     setReactionMenu({
       messageId: id,
       x: Math.max(8, Math.min(x, window.innerWidth - 232)),
       y: Math.max(8, Math.min(y, window.innerHeight - 150)),
     });
   };
-  const onMessageTouchStart = (id: string) => (e: React.TouchEvent) => {
-    if ((e.target as HTMLElement).closest("button, textarea, input")) return;
-    const touch = e.touches[0];
-    if (!touch) return;
+  const onMessagePointerDown = (id: string) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button, textarea, input")) return;
     clearLongPress();
+    longPressOrigin.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
     longPressTimer.current = setTimeout(
-      () => openReactionMenu(id, touch.clientX, touch.clientY),
+      () => openReactionMenu(id, e.clientX, e.clientY),
       450,
     );
   };
-  const onMessageContextMenu = (id: string) => (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest("button, textarea, input")) return;
+  const onMessagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = longPressOrigin.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    if (Math.abs(e.clientX - origin.x) > 10 || Math.abs(e.clientY - origin.y) > 10) clearLongPress();
+  };
+  const suppressContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
-    openReactionMenu(id, e.clientX, e.clientY);
   };
 
   // Follow new messages, unless the reader scrolled up (their own messages always scroll down).
@@ -343,7 +348,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
       return;
     }
     const last = messages[messages.length - 1];
-    if (stickToBottom.current || last?.sender === user?._id) {
+    const previousIds = new Set(prevMessagesRef.current.map((message) => message._id));
+    const newOwnMessage = last?.sender === user?._id && !previousIds.has(last._id);
+    if (stickToBottom.current || newOwnMessage) {
       el.scrollTop = el.scrollHeight;
       stickToBottom.current = true;
       setNewMessageCount((count) => (count === 0 ? count : 0));
@@ -878,7 +885,6 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
               const showTail = !continuesGroup;
               const isDeleted = !!msg.isDeleted;
               const saved = msg.status !== "sending" && msg.status !== "failed";
-              const canReact = saved && !isDeleted;
               const canDeleteForEveryone =
                 isUserMessage &&
                 saved &&
@@ -896,10 +902,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                   className={`group flex ${isUserMessage ? "justify-end" : "justify-start"} ${continuesGroup ? "!mt-1" : ""}`}
                   data-message-id={msg._id}
                   key={msg._id}
-                  onTouchStart={onMessageTouchStart(msg._id)}
-                  onTouchEnd={clearLongPress}
-                  onTouchMove={clearLongPress}
-                  onContextMenu={onMessageContextMenu(msg._id)}
+                  onPointerDown={onMessagePointerDown(msg._id)}
+                  onPointerUp={clearLongPress}
+                  onPointerCancel={clearLongPress}
+                  onPointerMove={onMessagePointerMove}
+                  onPointerLeave={clearLongPress}
+                  onContextMenu={suppressContextMenu}
                 >
                   <div
                     className={`flex max-w-[85%] flex-col ${isUserMessage ? "items-end" : "items-start"} lg:max-w-2xl`}
@@ -911,27 +919,6 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                         : "border-gray-200 bg-white text-gray-900"
                     } ${showTail ? (isUserMessage ? "rounded-tr-none" : "rounded-tl-none") : ""}`}
                   >
-                    {canReact && (
-                      <div className="absolute -top-8 left-0 z-10 hidden items-center gap-0.5 rounded-full border border-gray-200 bg-white p-1 shadow group-hover:flex group-focus-within:flex">
-                        {QUICK_REACTIONS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            aria-label={`React ${emoji}`}
-                            onClick={() => void toggleReaction(msg._id, emoji)}
-                            className={`flex h-6 w-6 items-center justify-center rounded-full text-sm hover:bg-purple-100 ${
-                              msg.reactions?.some(
-                                (r) => r.emoji === emoji && r.users.includes(me),
-                              )
-                                ? "bg-purple-100 ring-1 ring-[#641368]"
-                                : ""
-                            }`}
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
-                    )}
                     {/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
                     {showTail &&
                       (isUserMessage ? (
