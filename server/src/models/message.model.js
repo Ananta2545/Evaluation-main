@@ -22,6 +22,10 @@ const messageSchema = new Schema(
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
+		// "Delete for everyone": set once by the sender; content and attachments are cleared at the same time
+		deletedAt: { type: Date, default: null },
+		// "Delete for me": the people who hid this message from their own view
+		deletedFor: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
 	},
 	{ timestamps: true }
 );
