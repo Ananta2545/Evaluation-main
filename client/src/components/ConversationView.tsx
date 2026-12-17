@@ -529,6 +529,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   const [stagedFiles, setStagedFiles] = useState<
     { id: string; file: File; preview: string | null }[]
   >([]);
+  // B6: image preview before sending (with caption). Photos picked from menu are staged here.
+  const [imageDraft, setImageDraft] = useState<
+    { id: string; file: File; preview: string }[]
+  >([]);
+  const [imageCaption, setImageCaption] = useState("");
+  const addMoreImageRef = useRef<HTMLInputElement>(null);
 
   const fileChangeHandler = (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -536,11 +542,51 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   ) => {
     const files = e.target?.files ? Array.from(e.target.files) : [];
     e.target.value = "";
-    const replyToId = replyTo?._id || null;
-    if (files.length) {
-      sendFiles(files, key, replyToId);
-      setReplyTo(null);
+    if (!files.length) return;
+
+    // B6: photos are previewed before sending so the user can add a caption / remove / add more.
+    if (key === "Images") {
+      const room = Math.max(0, MAX_STAGED - imageDraft.length);
+      if (files.length > room)
+        toast.info(`You can send up to ${MAX_STAGED} images at a time.`);
+      const added = files.slice(0, room).map((file) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        file,
+        preview: URL.createObjectURL(file),
+      }));
+      if (added.length) setImageDraft((prev) => [...prev, ...added]);
+      return;
     }
+
+    const replyToId = replyTo?._id || null;
+    sendFiles(files, key, replyToId);
+    setReplyTo(null);
+  };
+
+  const removeImageDraft = (id: string) => {
+    setImageDraft((prev) => {
+      const gone = prev.find((f) => f.id === id);
+      if (gone) URL.revokeObjectURL(gone.preview);
+      return prev.filter((f) => f.id !== id);
+    });
+  };
+
+  const closeImageDraft = () => {
+    imageDraft.forEach((f) => URL.revokeObjectURL(f.preview));
+    setImageDraft([]);
+    setImageCaption("");
+  };
+
+  const sendImageDraft = () => {
+    if (!imageDraft.length) return;
+    const files = imageDraft.map((f) => f.file);
+    const caption = imageCaption;
+    const replyToId = replyTo?._id || null;
+    imageDraft.forEach((f) => URL.revokeObjectURL(f.preview));
+    setImageDraft([]);
+    setImageCaption("");
+    setReplyTo(null);
+    void sendFiles(files, "Images", replyToId, caption);
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1162,6 +1208,84 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
           onChange={(e) => fileChangeHandler(e, "Videos")}
           ref={videoRef}
         />
+        {imageDraft.length > 0 && (
+          <div className="mb-2 rounded-xl border border-purple-100 bg-purple-50/40 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-sm font-medium text-[#641368]">
+                Preview {imageDraft.length} photo{imageDraft.length > 1 ? "s" : ""}
+              </p>
+              <button
+                type="button"
+                aria-label="Close image preview"
+                onClick={closeImageDraft}
+                className="rounded p-1 text-gray-500 hover:bg-purple-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mb-3 grid max-h-72 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
+              {imageDraft.map((item) => (
+                <div key={item.id} className="relative overflow-hidden rounded-lg border border-purple-100 bg-black/5">
+                  <img
+                    src={item.preview}
+                    alt={item.file.name || "Selected image"}
+                    className="max-h-72 w-full object-contain"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.file.name || "image"}`}
+                    onClick={() => removeImageDraft(item.id)}
+                    className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <input
+              value={imageCaption}
+              onChange={(e) => setImageCaption(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  sendImageDraft();
+                }
+              }}
+              placeholder="Add a caption..."
+              aria-label="Image caption"
+              className="mb-3 w-full rounded-lg border border-purple-100 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[#641368]"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <input
+                  ref={addMoreImageRef}
+                  type="file"
+                  multiple
+                  accept="image/png, image/jpeg, image/jpg, image/gif"
+                  className="hidden"
+                  onChange={(e) => fileChangeHandler(e, "Images")}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => addMoreImageRef.current?.click()}
+                  disabled={imageDraft.length >= MAX_STAGED}
+                >
+                  Add more
+                </Button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={closeImageDraft}>
+                  Cancel
+                </Button>
+                <Button type="button" size="sm" className="bg-[#641368] text-white hover:bg-[#7a1a7e]" onClick={sendImageDraft}>
+                  <MdSend className="mr-1" /> Send
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
         {replyTo && (
           <div className="mb-2 flex items-start justify-between gap-2 rounded-lg border-l-4 border-[#641368] bg-purple-50 px-3 py-2 text-sm">
             <div className="min-w-0">

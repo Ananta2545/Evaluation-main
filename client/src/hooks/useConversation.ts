@@ -378,7 +378,12 @@ export const useConversation = (chatId: string) => {
   const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
   const sendFiles = useCallback(
-    async (files: File[] | Blob, type: string, replyToId?: string | null) => {
+    async (
+      files: File[] | Blob,
+      type: string,
+      replyToId?: string | null,
+      caption?: string,
+    ) => {
       const list = Array.isArray(files) ? files : [files];
       if (!list.length) return;
       if (Array.isArray(files) && files.length > 5)
@@ -386,6 +391,8 @@ export const useConversation = (chatId: string) => {
       const form = new FormData();
       form.append("chatId", chatId);
       if (replyToId) form.append("replyTo", replyToId);
+      const content = caption?.trim() || "";
+      if (content) form.append("content", content);
       if (Array.isArray(files)) files.forEach((f) => form.append("files", f));
       else {
         // A voice note: named after the format the browser recorded, so it plays everywhere
