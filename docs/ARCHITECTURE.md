@@ -95,3 +95,6 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+
+## Editing a message
+`PATCH /api/messages/:messageId { content }`: sender only, within 15 minutes of sending, 1 to 4000 characters. The server sets `editedAt` and emits `messageEdited` (message DTO) to both people's rooms.
