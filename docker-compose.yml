@@ -1,10 +1,89 @@
-# Optional: a local MongoDB, if you do not have one installed.   docker compose up -d
 services:
+
   mongo:
     image: mongo:7
-    ports:
-      - "27017:27017"
+    container_name: vedaz-mongo
+    restart: unless-stopped
+
     volumes:
       - mongo-data:/data/db
+
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+    networks:
+      - vedaz-network
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: vedaz-chat:dev
+    container_name: vedaz-backend
+    restart: unless-stopped
+
+    command: npm run dev -w server
+
+    environment:
+      NODE_ENV: development
+      PORT: 5050
+      MONGO_URI: mongodb://mongo:27017/vedaz-chat
+      JWT_SECRET: vedaz-local-development-only
+      JWT_EXPIRES_IN: 7d
+      CLIENT_ORIGIN: http://localhost:5173
+
+    ports:
+      - "127.0.0.1:5050:5050"
+
+    volumes:
+      - ./server/src:/app/server/src
+      - ./server/tests:/app/server/tests
+      - ./server/scripts:/app/server/scripts
+      - uploads-data:/app/server/uploads
+
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+    networks:
+      - vedaz-network
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: vedaz-chat:dev
+    container_name: vedaz-frontend
+    restart: unless-stopped
+
+    command: npm run dev -w client -- --host 0.0.0.0
+
+    environment:
+      VITE_PROXY_TARGET: http://backend:5050
+      CHOKIDAR_USEPOLLING: "true"
+
+    ports:
+      - "127.0.0.1:5173:5173"
+
+    volumes:
+      - ./client/src:/app/client/src
+      - ./client/vite.config.ts:/app/client/vite.config.ts
+
+    depends_on:
+      - backend
+
+    networks:
+      - vedaz-network
+
 volumes:
   mongo-data:
+  uploads-data:
+
+networks:
+  vedaz-network:
+    driver: bridge

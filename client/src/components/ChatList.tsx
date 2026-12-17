@@ -1,4 +1,4 @@
-import { CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
+import { Bell, BellOff, CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
@@ -15,6 +15,9 @@ interface ChatListProps {
 	/** chats whose partner is typing right now */
 	typing?: Record<string, boolean>;
 	onNewChat: () => void;
+	notificationPermission: NotificationPermission | 'unsupported';
+	notificationsMuted: boolean;
+	onToggleNotifications: () => Promise<void>;
 }
 
 const TypingText = () => <span className='font-medium text-green-600'>typing…</span>;
@@ -69,7 +72,7 @@ const Row = ({
 
 let savedListScrollTop = 0;
 
-const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => {
+const ChatList = ({ chats, loading, typing = {}, onNewChat, notificationPermission, notificationsMuted, onToggleNotifications }: ChatListProps) => {
 	const navigate = useNavigate();
 	const { chatId } = useParams();
 	const { logout } = useAuth();
@@ -80,6 +83,10 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 		if (listRef.current) listRef.current.scrollTop = savedListScrollTop;
 	}, [chats.length > 0]);
 
+	const notificationsEnabled = notificationPermission === 'granted' && !notificationsMuted;
+	const notificationLabel = notificationPermission === 'granted'
+		? notificationsEnabled ? 'Mute desktop notifications' : 'Unmute desktop notifications'
+		: 'Enable desktop notifications';
 	const unreadChats = chats.filter((c) => c.unreadCount).length;
 	const q = query.trim().toLowerCase();
 	const shown = useMemo(
@@ -95,6 +102,14 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 		<aside className={`${chatId ? 'hidden md:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col border-r border-gray-200 bg-white md:w-[340px] lg:w-[380px]`}>
 			<div className='flex items-center gap-2 px-4 pb-2 pt-4'>
 				<h1 className='flex-1 text-[22px] font-bold text-[#641368]'>Chats</h1>
+				<button type='button'
+					aria-label={notificationLabel}
+					title={notificationLabel}
+					aria-pressed={notificationsEnabled}
+					onClick={() => void onToggleNotifications()}
+					className='rounded-full p-2 text-gray-600 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-purple-500 aria-pressed:text-purple-700'>
+					{notificationsEnabled ? <Bell size={22} /> : <BellOff size={22} />}
+				</button>
 				<button type='button' aria-label='New chat' title='New chat' onClick={onNewChat} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<MessageSquarePlus size={22} />
 				</button>

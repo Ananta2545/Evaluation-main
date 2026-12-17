@@ -4,6 +4,7 @@ import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { ChatSummary, Message, MessageStatus } from '~/types';
+import { rememberMessage } from '~/utils/notificationPolicy.mjs';
 
 export const INBOX_KEY = ['chats'];
 
@@ -19,6 +20,7 @@ export const useChatInbox = (openChatId?: string) => {
 	const { user } = useAuth();
 	const { socket } = useSocket();
 	const queryClient = useQueryClient();
+	const seen = useRef(new Set<string>());
 	const openRef = useRef(openChatId);
 	openRef.current = openChatId;
 
@@ -55,7 +57,7 @@ export const useChatInbox = (openChatId?: string) => {
 									...c,
 									lastActivityAt: msg.createdAt,
 									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
-									unreadCount: mine || looking ? c.unreadCount : (c.unreadCount || 0) + 1,
+									unreadCount: mine || looking || c.lastMessage?._id === msg._id ? c.unreadCount : (c.unreadCount || 0) + 1,
 								}
 					)
 					.sort(byLatest)
@@ -67,6 +69,7 @@ export const useChatInbox = (openChatId?: string) => {
 	useSocketEvent<Message>('messageSent', (msg) => applyMessage(msg, true));
 
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
+		if (msg.sender === user?._id || !rememberMessage(seen.current, msg._id)) return;
 		applyMessage(msg, false);
 		const looking = openRef.current === msg.chat && isVisible();
 		socket?.emit(looking ? 'messages_read' : 'message_delivered', { chatId: msg.chat, messageIds: [msg._id] });
@@ -79,10 +82,36 @@ export const useChatInbox = (openChatId?: string) => {
 		)
 	);
 
-	// the chat on screen has no unread messages
+	// Only a visible conversation may clear unread messages. Mark the whole chat on the server
+	// (including older unread messages outside the current page), then reconcile the inbox.
+	const unread = query.data?.find((chat) => chat._id === openChatId)?.unreadCount || 0;
 	useEffect(() => {
-		if (openChatId) clearUnread(openChatId);
-	}, [openChatId, query.data, clearUnread]);
+		const markVisibleChat = async () => {
+			if (!isVisible() || !openChatId || !unread) return;
+			try {
+				await api.put(`/messages/read/${openChatId}`);
+				clearUnread(openChatId);
+				void queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+			} catch {
+				// Keep the unread count on failure and retry on the next visibility change.
+			}
+		};
+		void markVisibleChat();
+		document.addEventListener('visibilitychange', markVisibleChat);
+		return () => document.removeEventListener('visibilitychange', markVisibleChat);
+	}, [openChatId, unread, clearUnread, queryClient]);
+
+	// Reconcile missed messages after reconnect or reading from another tab.
+	useEffect(() => {
+		const refresh = () => { void queryClient.invalidateQueries({ queryKey: INBOX_KEY }); };
+		const onVisible = () => { if (isVisible()) refresh(); };
+		socket?.on('connect', refresh);
+		document.addEventListener('visibilitychange', onVisible);
+		return () => {
+			socket?.off('connect', refresh);
+			document.removeEventListener('visibilitychange', onVisible);
+		};
+	}, [socket, queryClient]);
 
 	return { chats: query.data ?? [], loading: query.isLoading, error: query.error, clearUnread };
 };
