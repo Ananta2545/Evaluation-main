@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Pencil } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -14,11 +14,12 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, edit, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,6 +35,61 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [editingMessage, setEditingMessage] = useState<Message | null>(null);
+	const [editText, setEditText] = useState('');
+	const [savingEdit, setSavingEdit] = useState(false);
+	const [now, setNow] = useState(Date.now);
+
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
+	}, []);
+
+	useEffect(() => {
+		setEditingMessage(null);
+		setEditText('');
+	}, [chat._id]);
+
+	const canEditMessage = (msg: Message, currentTime = now) =>
+		msg.sender === user?._id &&
+		msg.chat === chat._id &&
+		!!msg.content.trim() &&
+		msg.status !== 'sending' &&
+		msg.status !== 'failed' &&
+		currentTime - new Date(msg.createdAt).getTime() <= EDIT_WINDOW_MS;
+
+	const startEditing = (msg: Message) => {
+		if (!canEditMessage(msg, Date.now())) {
+			toast.error('This message can no longer be edited');
+			return;
+		}
+		setEditingMessage(msg);
+		setEditText(msg.content);
+	};
+
+	const cancelEditing = () => {
+		if (savingEdit) return;
+		setEditingMessage(null);
+		setEditText('');
+	};
+
+	const saveEditing = async () => {
+		if (!editingMessage || savingEdit) return;
+		if (!canEditMessage(editingMessage, Date.now())) {
+			toast.error('Messages can only be edited within 15 minutes');
+			return;
+		}
+		if (!editText.trim()) return;
+		setSavingEdit(true);
+		try {
+			if (await edit(editingMessage._id, editText)) {
+				setEditingMessage(null);
+				setEditText('');
+			}
+		} finally {
+			setSavingEdit(false);
+		}
+	};
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -309,6 +365,12 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{canEditMessage(msg) && (
+												<button type='button' aria-label='Edit message' title='Edit message' disabled={savingEdit} onClick={() => startEditing(msg)} className='mr-1 rounded p-1 text-purple-700 hover:bg-purple-200 focus-visible:outline focus-visible:outline-2'>
+													<Pencil className='h-3 w-3' />
+												</button>
+											)}
+											{msg.editedAt && <span className='italic'>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
@@ -452,6 +514,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			{/* Edit Message Modal */}
+			<Dialog open={!!editingMessage} onOpenChange={(open) => { if (!open) cancelEditing(); }}>
+				<DialogContent>
+					<DialogTitle>Edit message</DialogTitle>
+					<form onSubmit={(e) => { e.preventDefault(); void saveEditing(); }} className='space-y-4'>
+						<textarea
+							autoFocus
+							aria-label='Edit message text'
+							value={editText}
+							onChange={(e) => setEditText(e.target.value)}
+							maxLength={4000}
+							disabled={savingEdit}
+							rows={4}
+							className='w-full resize-y rounded-lg border border-gray-300 p-3 text-sm outline-none focus:border-purple-600 focus:ring-1 focus:ring-purple-600'
+						/>
+						<div className='flex justify-between gap-2 text-xs text-gray-500'>
+							<span>{editingMessage && !canEditMessage(editingMessage) ? 'Editing window expired.' : 'Messages can be edited within 15 minutes.'}</span>
+							<span>{editText.length}/4000</span>
+						</div>
+						<div className='flex justify-end gap-2'>
+							<Button type='button' variant='outline' onClick={cancelEditing} disabled={savingEdit}>Cancel</Button>
+							<Button type='submit' disabled={savingEdit || !editText.trim() || !editingMessage || !canEditMessage(editingMessage)} className='bg-[#641368] text-white hover:bg-[#7a1a7e]'>
+								{savingEdit ? <><LoaderCircle className='mr-2 h-4 w-4 animate-spin' />Saving...</> : 'Save changes'}
+							</Button>
+						</div>
+					</form>
+				</DialogContent>
+			</Dialog>
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>
