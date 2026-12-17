@@ -56,6 +56,7 @@ Client → server
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
+| `reactToMessage` | `{ chatId, messageId, emoji }` + ack `{ ok, error? }` | set/change my reaction; `emoji: null` removes it; allowed set in `reactionService.js` |
 
 Server → client
 
@@ -65,6 +66,7 @@ Server → client
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
+| `messageReaction` | `{ chatId, messageId, reactions }` | both people's apps |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
 
@@ -80,6 +82,7 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `PUT /messages/:chatId/:messageId/reaction` | `{ emoji }` set/change my reaction, `{ emoji: null }` removes it |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
 
