@@ -51,8 +51,9 @@ const listChats = asyncHandler(async (req, res) => {
 
 	const chatIds = chats.map((c) => c._id);
 	const [latest, unread] = await Promise.all([
+		// the preview is the last message I can still see (not one I deleted "for me")
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds } } },
+			{ $match: { chat: { $in: chatIds }, deletedFor: { $ne: me } } },
 			{ $sort: { createdAt: -1 } },
 			{
 				$group: {
@@ -62,12 +63,14 @@ const listChats = asyncHandler(async (req, res) => {
 					messageId: { $first: '$_id' },
 				senderId: { $first: '$sender' },
 					status: { $first: '$status' },
+					// $gt rather than $ne: messages saved before this field existed have no deletedAt at all
+					deleted: { $first: { $gt: ['$deletedAt', null] } },
 					createdAt: { $first: '$createdAt' },
 				},
 			},
 		]),
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' } } },
+			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' }, deletedFor: { $ne: me } } },
 			{ $group: { _id: '$chat', count: { $sum: 1 } } },
 		]),
 	]);
@@ -80,7 +83,7 @@ const listChats = asyncHandler(async (req, res) => {
 			const last = latestBy.get(String(chat._id));
 			return withPartner(chat, me, {
 				lastMessage: last
-					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
+					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, deleted: last.deleted, createdAt: last.createdAt }
 					: null,
 				unreadCount: unreadBy.get(String(chat._id)) || 0,
 			});
