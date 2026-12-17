@@ -20,6 +20,10 @@ import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
+// Swipe to reply: how far a bubble must be dragged sideways before letting go counts as a reply,
+// and how far it is allowed to follow the finger at most
+const SWIPE_REPLY_PX = 56;
+const SWIPE_MAX_PX = 72;
 
 /** One line describing a quoted original: its text, or what kind of attachment it was */
 const quoteLabel = (q: ReplyPreview) => {
@@ -53,6 +57,60 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		setReplyingTo(msg);
 		messageInputRef.current?.focus();
 	};
+
+	// Swipe to reply, like WhatsApp: drag a bubble sideways past the threshold and let go.
+	// The reply button stays for keyboard and anyone who prefers it.
+	const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
+	const gesture = useRef<{ id: string; pointerId: number; startX: number; startY: number; active: boolean } | null>(null);
+	const suppressClickUntil = useRef(0);
+
+	const swipeHandlers = (msg: Message) => ({
+		onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+			if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+			// Links, the quote, attachments and voice controls keep their own taps
+			if ((e.target as HTMLElement).closest('a, button, input, textarea, select, audio, video')) return;
+			gesture.current = { id: msg._id, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false };
+		},
+		onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+			const g = gesture.current;
+			if (!g || g.id !== msg._id || g.pointerId !== e.pointerId) return;
+			const dx = e.clientX - g.startX;
+			const dy = e.clientY - g.startY;
+			if (!g.active) {
+				// Vertical movement wins: that is the reader scrolling, so leave the bubble alone
+				if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+					gesture.current = null;
+					return;
+				}
+				if (Math.abs(dx) <= 8) return;
+				g.active = true;
+				e.currentTarget.setPointerCapture(e.pointerId);
+				window.getSelection()?.removeAllRanges();
+			}
+			e.preventDefault();
+			setSwipe({ id: msg._id, dx: Math.max(-SWIPE_MAX_PX, Math.min(SWIPE_MAX_PX, dx)) });
+		},
+		onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+			const g = gesture.current;
+			gesture.current = null;
+			if (!g || g.id !== msg._id || !g.active) return;
+			const dx = e.clientX - g.startX;
+			setSwipe(null);
+			// A real drag should not also land as a click on whatever is under the finger
+			suppressClickUntil.current = Date.now() + 350;
+			if (Math.abs(dx) >= SWIPE_REPLY_PX) startReply(msg);
+		},
+		onPointerCancel: () => {
+			gesture.current = null;
+			setSwipe(null);
+		},
+		onClickCapture: (e: React.MouseEvent<HTMLDivElement>) => {
+			if (Date.now() < suppressClickUntil.current) {
+				e.preventDefault();
+				e.stopPropagation();
+			}
+		},
+	});
 
 	// Tapping a quote jumps to the original and flashes it, so it is easy to spot in a long chat
 	const scrollToOriginal = (id: string) => {
@@ -316,6 +374,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const swipeDx = swipe?.id === msg._id ? swipe.dx : 0;
+							const swipeArmed = Math.abs(swipeDx) >= SWIPE_REPLY_PX;
 							return (
 								<div className={`group flex items-center gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<button
@@ -323,15 +383,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										aria-label='Reply to this message'
 										title='Reply'
 										onClick={() => startReply(msg)}
-										className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-white text-gray-500 shadow-sm transition hover:text-purple-700 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 ${isUserMessage ? 'order-first' : 'order-last'}`}
+										className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full shadow-sm transition hover:text-purple-700 focus-visible:opacity-100 md:group-hover:opacity-100 ${isUserMessage ? 'order-first' : 'order-last'} ${
+											swipeArmed ? 'scale-110 bg-purple-600 text-white opacity-100' : swipeDx ? 'bg-white text-purple-700 opacity-100' : 'bg-white text-gray-500 md:opacity-0'
+										}`}
 									>
 										<MdReply size={17} />
 									</button>
 									<div
 										id={`message-${msg._id}`}
-										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm transition-shadow lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${highlightedId === msg._id ? 'ring-2 ring-purple-500 ring-offset-2' : ''}`}
+										{...swipeHandlers(msg)}
+										style={{ transform: swipeDx ? `translateX(${swipeDx}px)` : undefined }}
+										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm [touch-action:pan-y] lg:max-w-2xl ${
+											swipeDx ? 'cursor-grabbing select-none transition-shadow' : 'transition-[transform,box-shadow] duration-200 ease-out'
+										} ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'} ${
+											showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''
+										} ${highlightedId === msg._id ? 'ring-2 ring-purple-500 ring-offset-2' : ''}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
