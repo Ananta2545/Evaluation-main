@@ -1,5 +1,6 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const Message = require('../src/models/message.model');
 const { startTestServer } = require('./helpers');
 
 let t, ann, bob, cat, chatId;
@@ -135,4 +136,63 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
+});
+
+test('editing a message updates content, sets editedAt, notifies both users live, and updates chat lastMessage', async () => {
+	const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+	const id = '65f000000000000000000099';
+
+	const sent = t.waitFor(a, 'messageSent');
+	const received = t.waitFor(b, 'newMessageReceived');
+	a.emit('newMessage', { chatId, message: 'before edit', _id: id });
+	await Promise.all([sent, received]);
+
+	const editedForAnn = t.waitFor(a, 'messageEdited');
+	const editedForBob = t.waitFor(b, 'messageEdited');
+	const res = await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '  after edit  ' } });
+	assert.equal(res.status, 200);
+	assert.equal(res.body.message.content, 'after edit');
+	assert.ok(res.body.message.editedAt);
+
+	const [dtoA, dtoB] = await Promise.all([editedForAnn, editedForBob]);
+	assert.equal(dtoA._id, id);
+	assert.equal(dtoA.content, 'after edit');
+	assert.equal(dtoB._id, id);
+	assert.equal(dtoB.content, 'after edit');
+	assert.ok(dtoB.editedAt);
+
+	const list = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(list[0].lastMessage._id, id);
+	assert.equal(list[0].lastMessage.content, 'after edit');
+	assert.ok(list[0].lastMessage.editedAt);
+
+	const page = (await t.api('GET', `/messages/${chatId}`, { token: bob.token })).body.messages;
+	const reloaded = page.find((m) => m._id === id);
+	assert.equal(reloaded.content, 'after edit');
+	assert.ok(reloaded.editedAt);
+});
+
+test('editing rejects invalid input, non-senders, outsiders, and messages older than 15 minutes', async () => {
+	const a = await t.socketFor(ann.token);
+	const id = '65f00000000000000000009a';
+	await new Promise((r) => a.emit('newMessage', { chatId, message: 'original text', _id: id }, r));
+
+	// empty / over-long
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: '   ' } })).status, 400);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'x'.repeat(4001) } })).status, 400);
+	assert.equal((await t.api('PATCH', '/messages/not-an-id', { token: ann.token, body: { content: 'hi' } })).status, 400);
+
+	// partner cannot edit someone else's message; outsider gets 404
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: bob.token, body: { content: 'hijack' } })).status, 403);
+	assert.equal((await t.api('PATCH', `/messages/${id}`, { token: cat.token, body: { content: 'intrude' } })).status, 404);
+
+	// socket edit validation
+	const sockBad = await new Promise((r) => a.emit('editMessage', { messageId: id, content: '   ' }, r));
+	assert.equal(sockBad.ok, false);
+
+	// past 15-minute window (use raw collection so Mongoose timestamps doesn't strip createdAt)
+	const target = await Message.findById(id);
+	await Message.collection.updateOne({ _id: target._id }, { $set: { createdAt: new Date(Date.now() - 16 * 60 * 1000) } });
+	const expired = await t.api('PATCH', `/messages/${id}`, { token: ann.token, body: { content: 'too late' } });
+	assert.equal(expired.status, 403);
 });

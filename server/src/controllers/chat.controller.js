@@ -60,9 +60,10 @@ const listChats = asyncHandler(async (req, res) => {
 					content: { $first: '$content' },
 					hasAttachments: { $first: { $gt: [{ $size: { $ifNull: ['$attachments', []] } }, 0] } },
 					messageId: { $first: '$_id' },
-				senderId: { $first: '$sender' },
+					senderId: { $first: '$sender' },
 					status: { $first: '$status' },
 					createdAt: { $first: '$createdAt' },
+					editedAt: { $first: '$editedAt' },
 				},
 			},
 		]),
@@ -80,7 +81,7 @@ const listChats = asyncHandler(async (req, res) => {
 			const last = latestBy.get(String(chat._id));
 			return withPartner(chat, me, {
 				lastMessage: last
-					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
+					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt, editedAt: last.editedAt || null }
 					: null,
 				unreadCount: unreadBy.get(String(chat._id)) || 0,
 			});

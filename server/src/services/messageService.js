@@ -1,11 +1,14 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
+const HttpError = require('../utils/httpError');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { isId, findChatFor, otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const MAX_CONTENT_LENGTH = 4000;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +60,42 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Edits a message's text within the 15-minute window and broadcasts `messageEdited`
+ * to both participants (so the sender's other tabs and the receiver update live).
+ */
+const editMessage = async ({ messageId, userId, content }) => {
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const trimmed = String(content ?? '').trim();
+	if (!trimmed) throw new HttpError(400, 'Message cannot be empty');
+	if (trimmed.length > MAX_CONTENT_LENGTH) {
+		throw new HttpError(400, `Message is too long (max ${MAX_CONTENT_LENGTH} characters)`);
+	}
+
+	const message = await Message.findById(messageId);
+	if (!message) throw new HttpError(404, 'Message not found');
+
+	const chat = await findChatFor(message.chat, userId);
+	if (!chat) throw new HttpError(404, 'Message not found');
+
+	if (String(message.sender) !== String(userId)) {
+		throw new HttpError(403, 'You can only edit your own messages');
+	}
+	if (Date.now() - new Date(message.createdAt).getTime() > EDIT_WINDOW_MS) {
+		throw new HttpError(403, 'Messages can only be edited within 15 minutes');
+	}
+
+	if (message.content !== trimmed) {
+		message.content = trimmed;
+		message.editedAt = new Date();
+		await message.save();
+		const dto = toMessageDto(message);
+		emitToUser(userId, 'messageEdited', dto);
+		emitToUser(otherParticipant(chat, userId), 'messageEdited', dto);
+		return { message, dto };
+	}
+
+	return { message, dto: toMessageDto(message) };
+};
+
+module.exports = { createMessage, advanceStatus, editMessage, isOnline, MAX_CONTENT_LENGTH, EDIT_WINDOW_MS };
