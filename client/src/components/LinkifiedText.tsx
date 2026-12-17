@@ -1,7 +1,7 @@
 import { splitLinks } from '~/utils/links';
 
 /** Message text with its links clickable (opens in a new tab) */
-const LinkifiedText = ({ text, className }: { text: string; className?: string }) => (
+const LinkifiedText = ({ text, className, highlight }: { text: string; className?: string; highlight?: string }) => (
 	<span className={className}>
 		{splitLinks(text).map((part, i) =>
 			part.href ? (
@@ -16,7 +16,7 @@ const LinkifiedText = ({ text, className }: { text: string; className?: string }
 					{part.text}
 				</a>
 			) : (
-				<span key={i}>{part.text}</span>
+				<span key={i}>{highlight ? part.text.split(new RegExp(`(${highlight.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig')).map((piece, j) => piece.toLowerCase() === highlight.toLowerCase() ? <mark key={j} className='rounded bg-yellow-200 px-0.5'>{piece}</mark> : piece) : part.text}</span>
 			)
 		)}
 	</span>

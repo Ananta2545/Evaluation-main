@@ -50,6 +50,17 @@ export const useConversation = (chatId: string) => {
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
 
+	const search = useCallback(async (query: string, skip = 0) => {
+		const { data } = await api.get(`/messages/${chatId}/search`, { params: { q: query, limit: 50, skip } });
+		return data as { messages: Message[]; total: number; hasMore: boolean };
+	}, [chatId]);
+
+	const loadContext = useCallback(async (messageId: string) => {
+		const { data } = await api.get(`/messages/${chatId}/context/${messageId}`);
+		setMessages((prev) => mergeMessages(prev, data.messages as Message[]));
+		return data.messages as Message[];
+	}, [chatId]);
+
 	useEffect(() => {
 		let cancelled = false;
 		setLoading(true);
@@ -191,5 +202,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, search, loadContext };
 };

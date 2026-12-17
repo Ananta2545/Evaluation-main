@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, CheckCheck, Clock, LoaderCircle, Search, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -26,7 +26,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, search, loadContext } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,8 +34,48 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [searchOpen, setSearchOpen] = useState(false);
+	const [searchText, setSearchText] = useState('');
+	const [searchResults, setSearchResults] = useState<import('~/types').Message[]>([]);
+	const [searchIndex, setSearchIndex] = useState(-1);
+	const [searchLoading, setSearchLoading] = useState(false);
+	const searchSeq = useRef(0);
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+	useEffect(() => {
+		const seq = ++searchSeq.current;
+		const query = searchText.trim();
+		setSearchResults([]);
+		setSearchIndex(-1);
+		if (query.length < 2) {
+			setSearchLoading(false);
+			return;
+		}
+		const timer = setTimeout(() => {
+			setSearchLoading(true);
+			search(query).then((result) => {
+				if (searchSeq.current === seq) {
+					setSearchResults(result.messages);
+					setSearchIndex(result.messages.length ? 0 : -1);
+				}
+			}).catch(() => {
+				if (searchSeq.current === seq) setSearchResults([]);
+			}).finally(() => {
+				if (searchSeq.current === seq) setSearchLoading(false);
+			});
+		}, 250);
+		return () => clearTimeout(timer);
+	}, [searchText, search]);
+
+	useEffect(() => {
+		if (searchIndex < 0 || !searchResults[searchIndex]) return;
+		const id = searchResults[searchIndex]._id;
+		const jump = async () => {
+			if (!messages.some((m) => m._id === id)) await loadContext(id);
+			requestAnimationFrame(() => document.getElementById(`message-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+		};
+		jump().catch(() => {});
+	}, [searchIndex, searchResults, messages, loadContext]);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -237,6 +277,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
 						</div>
 					</div>
+					<div className='flex items-center gap-1'>
+						{searchOpen && <input autoFocus value={searchText} onChange={(e) => setSearchText(e.target.value)} placeholder='Search this chat' aria-label='Search this chat' className='w-36 rounded-md border px-2 py-1 text-sm sm:w-48' />}
+						{searchOpen && <span className='whitespace-nowrap text-xs text-gray-500'>{searchLoading ? '…' : searchResults.length ? `${searchIndex + 1}/${searchResults.length}` : searchText.trim().length >= 2 ? '0' : ''}</span>}
+						{searchOpen && <Button variant='ghost' size='icon' aria-label='Previous match' disabled={!searchResults.length} onClick={() => setSearchIndex((i) => (i <= 0 ? searchResults.length - 1 : i - 1))}><ArrowUp size={18} /></Button>}
+						{searchOpen && <Button variant='ghost' size='icon' aria-label='Next match' disabled={!searchResults.length} onClick={() => setSearchIndex((i) => (i + 1) % searchResults.length)}><ArrowDown size={18} /></Button>}
+						<Button variant='ghost' size='icon' aria-label={searchOpen ? 'Close search' : 'Search messages'} onClick={() => { setSearchOpen((v) => !v); setSearchText(''); setSearchResults([]); setSearchIndex(-1); }}>
+							{searchOpen ? <X size={18} /> : <Search size={18} />}
+						</Button>
+					</div>
 				</div>
 			</div>
 
@@ -282,7 +331,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div id={`message-${msg._id}`} className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
 										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
@@ -307,7 +356,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											</div>
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} highlight={searchText.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
