@@ -390,10 +390,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					placeholder='Type a message'
 					disabled={!partner}
 					value={newMessage}
-					onChange={(e) => {
-						setNewMessage(e.target.value);
-						if (e.target.value.trim()) notifyTyping();
-					}}
+onInsertEmoji={(text) => {
+    setNewMessage(text);
+    if (text.trim()) notifyTyping();
+}}
+onChange={(e) => {
+    setNewMessage(e.target.value);
+    if (e.target.value.trim()) notifyTyping();
+}}
+					
 					onSend={handleEnterSend}
 					onPaste={handlePaste}
 					leading={
