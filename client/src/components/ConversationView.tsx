@@ -1,6 +1,17 @@
 import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
+import {
+	MdArrowBack,
+	MdAttachFile,
+	MdDelete,
+	MdFileCopy,
+	MdImage,
+	MdMic,
+	MdPause,
+	MdSend,
+	MdVideocam,
+	MdKeyboardArrowDown,
+} from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
@@ -27,8 +38,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
 	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+
+	const [newMessagesCount, setNewMessagesCount] = useState(0);
+
+	const previousMessageIds = useRef<Set<string>>(new Set());
+	const hasInitializedMessages = useRef(false);
+
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -44,6 +62,45 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const last = messages[messages.length - 1];
 		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+	// Track new incoming messages while the user is reading older messages.
+	useEffect(() => {
+		if (loading) return;
+
+		const currentMessageIds = new Set(messages.map((msg) => msg._id));
+
+		// Initial message loading should not count as new messages.
+		if (!hasInitializedMessages.current) {
+			previousMessageIds.current = currentMessageIds;
+			hasInitializedMessages.current = true;
+			return;
+		}
+
+		const newIncomingMessages = messages.filter(
+			(msg) =>
+				!previousMessageIds.current.has(msg._id) &&
+				msg.sender !== user?._id
+		).length;
+
+		previousMessageIds.current = currentMessageIds;
+
+		if (newIncomingMessages > 0 && !stickToBottom.current) {
+			setNewMessagesCount((prev) => prev + newIncomingMessages);
+		}
+	}, [messages, loading, user?._id]);
+
+	const scrollToLatestMessage = () => {
+		const el = bottomRef.current;
+		if (!el) return;
+
+		el.scrollTo({
+			top: el.scrollHeight,
+			behavior: 'smooth',
+		});
+
+		stickToBottom.current = true;
+		setNewMessagesCount(0);
+	};
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -240,18 +297,27 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				</div>
 			</div>
 
-			<div
-				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
-				ref={bottomRef}
-				onScroll={(e) => {
-					const el = e.currentTarget;
-					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-				}}
-				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
-			>
-				<style
-					dangerouslySetInnerHTML={{
-						__html: `
+			<div className='relative min-h-0 flex-1'>
+				<div
+					className='h-full space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
+					ref={bottomRef}
+					onScroll={(e) => {
+						const el = e.currentTarget;
+
+						const isAtBottom =
+							el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+
+						stickToBottom.current = isAtBottom;
+
+						if (isAtBottom) {
+							setNewMessagesCount(0);
+						}
+					}}
+					style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
+				>
+					<style
+						dangerouslySetInnerHTML={{
+							__html: `
             div::-webkit-scrollbar {
                 width: 6px;
             }
@@ -266,85 +332,97 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                 background: #7a1a7e;
             }
           `,
-					}}
-				/>
-				{!loading ? (
-					<>
-						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
-						{!error && messages.length === 0 && uploads.length === 0 && (
-							<div className='flex justify-center'>
-								<p className='rounded-lg bg-white px-4 py-2 text-sm text-gray-500 shadow-sm'>No messages yet. Say hello 👋</p>
-							</div>
-						)}
-						{messages.map((msg, msgIndex, list) => {
-							const isUserMessage = msg.sender === user?._id;
-							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
-							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
-							const showTail = !continuesGroup;
-							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
-										{showTail &&
-											(isUserMessage ? (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
-													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
-												</svg>
-											) : (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
-													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
-													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
-												</svg>
+						}}
+					/>
+					{!loading ? (
+						<>
+							{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
+							{!error && messages.length === 0 && uploads.length === 0 && (
+								<div className='flex justify-center'>
+									<p className='rounded-lg bg-white px-4 py-2 text-sm text-gray-500 shadow-sm'>No messages yet. Say hello 👋</p>
+								</div>
+							)}
+							{messages.map((msg, msgIndex, list) => {
+								const isUserMessage = msg.sender === user?._id;
+								const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
+								const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
+								const showTail = !continuesGroup;
+								return (
+									<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+										<div
+											className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+												} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										>
+											{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
+											{showTail &&
+												(isUserMessage ? (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
+														<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
+													</svg>
+												) : (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
+														<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
+														{/* the bubble's grey border, continued around the tail */}
+														<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
+													</svg>
+												))}
+											{msg.attachments?.map((attachment, index) => (
+												<div className='mb-2 max-w-[100%]' key={index}>
+													<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+												</div>
 											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
-											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
-										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
-												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'failed' && (
-														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
-															Not sent, tap to retry
-														</button>
-													)}
-													{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
-													{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
-												</span>
-											)}
-										</p>
+											{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
+											{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+											<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+												<span>{formatClock(msg.createdAt)}</span>
+												{isUserMessage && (
+													<span>
+														{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'failed' && (
+															<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
+																Not sent, tap to retry
+															</button>
+														)}
+														{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
+														{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
+													</span>
+												)}
+											</p>
+										</div>
+									</div>
+								);
+							})}
+							{uploads.map((u) => (
+								<div className='flex justify-end' key={u.id}>
+									<div className='flex items-center gap-2 rounded-xl border border-[#FFE1FE] bg-[#FFE1FE]/70 px-4 py-3 text-sm text-gray-700 shadow-sm'>
+										<LoaderCircle className='h-4 w-4 animate-spin text-[#641368]' />
+										<span>Sending {u.label}…</span>
 									</div>
 								</div>
-							);
-						})}
-						{uploads.map((u) => (
-							<div className='flex justify-end' key={u.id}>
-								<div className='flex items-center gap-2 rounded-xl border border-[#FFE1FE] bg-[#FFE1FE]/70 px-4 py-3 text-sm text-gray-700 shadow-sm'>
-									<LoaderCircle className='h-4 w-4 animate-spin text-[#641368]' />
-									<span>Sending {u.label}…</span>
+							))}
+						</>
+					) : (
+						<div className='flex flex-col items-center space-y-4'>
+							{Array.from({ length: 4 }).map((_, index) => (
+								<div key={index} className={`flex w-full ${index % 2 === 0 ? 'justify-end' : 'justify-start'}`}>
+									<Skeleton className={`h-16 w-[70%] rounded-xl ${index % 2 === 0 ? 'bg-orange-100' : 'bg-gray-100'}`} />
 								</div>
-							</div>
-						))}
-					</>
-				) : (
-					<div className='flex flex-col items-center space-y-4'>
-						{Array.from({ length: 4 }).map((_, index) => (
-							<div key={index} className={`flex w-full ${index % 2 === 0 ? 'justify-end' : 'justify-start'}`}>
-								<Skeleton className={`h-16 w-[70%] rounded-xl ${index % 2 === 0 ? 'bg-orange-100' : 'bg-gray-100'}`} />
-							</div>
-						))}
-					</div>
+							))}
+						</div>
+					)}
+				</div>
+
+				{newMessagesCount > 0 && (
+					<button
+						type='button'
+						onClick={scrollToLatestMessage}
+						aria-label={`Scroll to bottom, ${newMessagesCount} new messages`}
+						className='absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#641368] px-4 py-2.5 text-sm font-medium text-white shadow-lg transition hover:bg-[#7a1a7e] focus:outline-none focus:ring-2 focus:ring-purple-400 focus:ring-offset-2'
+					>
+						<MdKeyboardArrowDown size={20} />
+						{newMessagesCount} new {newMessagesCount === 1 ? 'message' : 'messages'}
+					</button>
 				)}
 			</div>
 
