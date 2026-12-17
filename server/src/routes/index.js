@@ -6,6 +6,7 @@ const auth = require('../controllers/auth.controller');
 const users = require('../controllers/user.controller');
 const chats = require('../controllers/chat.controller');
 const messages = require('../controllers/message.controller');
+const groups = require('../controllers/group.controller');
 
 const router = express.Router();
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 50, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many attempts, try again later' } });
@@ -20,7 +21,12 @@ router.get('/users', isLoggedIn, users.searchUsers);
 
 router.get('/chats', isLoggedIn, chats.listChats);
 router.post('/chats', isLoggedIn, chats.accessChat);
+router.post('/chats/groups', isLoggedIn, groups.createGroup);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
+router.patch('/chats/:chatId', isLoggedIn, groups.renameGroup);
+router.post('/chats/:chatId/members', isLoggedIn, groups.addMembers);
+router.delete('/chats/:chatId/members/:userId', isLoggedIn, groups.removeMember);
+router.patch('/chats/:chatId/members/:userId', isLoggedIn, groups.setAdmin);
 
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);

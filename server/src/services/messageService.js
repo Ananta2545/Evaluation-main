@@ -3,7 +3,7 @@ const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, emitToUsers, isOnline } = require('../socket/realtime');
-const { othersOf } = require('../utils/chatAccess');
+const { idOf, othersOf } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -40,7 +40,7 @@ const below = (status) => RANK_NAMES.filter((s) => STATUS_RANK[s] < STATUS_RANK[
 // Only people still in the chat count (someone who left can't hold the ticks back). Messages saved before groups existed
 // have no `recipients`: their recipient is the other person of the chat.
 const aggregateStatus = (message, chat) => {
-	const members = new Set(chat.participants.map(String));
+	const members = new Set(chat.participants.map(idOf));
 	const sender = String(message.sender);
 	const recipients = (message.recipients?.length ? message.recipients.map(String) : [...members].filter((m) => m !== sender)).filter((r) => members.has(r));
 	const read = new Set((message.readBy || []).map(String));

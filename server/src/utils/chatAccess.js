@@ -27,7 +27,10 @@ const requireGroupFor = async (chatId, userId, { admin = false } = {}) => {
 	return chat;
 };
 
-// Everyone in the chat except `userId`: the receiver of a one-to-one chat, the other members of a group
-const othersOf = (chat, userId) => chat.participants.map(String).filter((p) => p !== String(userId));
+// A participant's id as a string, whether `participants` holds ids or populated users
+const idOf = (participant) => String(participant?._id ?? participant);
 
-module.exports = { isId, findChatFor, requireChatFor, requireGroupFor, isAdmin, othersOf };
+// Everyone in the chat except `userId`: the receiver of a one-to-one chat, the other members of a group
+const othersOf = (chat, userId) => chat.participants.map(idOf).filter((p) => p !== String(userId));
+
+module.exports = { isId, idOf, findChatFor, requireChatFor, requireGroupFor, isAdmin, othersOf };
