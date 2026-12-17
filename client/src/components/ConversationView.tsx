@@ -1,20 +1,21 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown, Clock, Forward, LoaderCircle, Star, StarOff } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
+import { ForwardDialog } from '~/components/ForwardDialog';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
@@ -26,9 +27,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, hasMore, loadingOlder, loadOlder, jumpTo, toggleStar } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const firstShown = useRef<string>();
+	const fromBottom = useRef(0);
+	const [forwarding, setForwarding] = useState<Message | null>(null);
+	const [highlight, setHighlight] = useState<string | null>(null);
+	const [searchParams, setSearchParams] = useSearchParams();
+	const jumpId = searchParams.get('m');
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -41,9 +48,47 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
+		const first = firstShown.current;
+		firstShown.current = messages[0]?._id;
+		// older messages were added above: keep the reader's place
+		if (first && first !== messages[0]?._id && messages.some((m) => m._id === first)) {
+			el.scrollTop = el.scrollHeight - fromBottom.current;
+			return;
+		}
 		const last = messages[messages.length - 1];
 		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+	// Opened with ?m=<id> (from the starred list): load older pages until that message is there, then show it
+	useEffect(() => {
+		if (loading || !jumpId) return;
+		let cancelled = false;
+		stickToBottom.current = false;
+		jumpTo(jumpId)
+			.catch(() => false)
+			.then((found) => {
+				if (cancelled) return;
+				if (found) setHighlight(jumpId);
+				else toast.info('Could not find that message');
+				setSearchParams(
+					(p) => {
+						p.delete('m');
+						return p;
+					},
+					{ replace: true }
+				);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [loading, jumpId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+	useEffect(() => {
+		if (!highlight) return;
+		bottomRef.current?.querySelector(`[data-message-id="${highlight}"]`)?.scrollIntoView({ block: 'center' });
+		const t = setTimeout(() => setHighlight(null), 2000);
+		return () => clearTimeout(t);
+	}, [highlight]);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -246,6 +291,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					fromBottom.current = el.scrollHeight - el.scrollTop;
+					if (el.scrollTop < 80 && hasMore) loadOlder().catch(() => {});
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -270,6 +317,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 				{!loading ? (
 					<>
+						{/* always there while older pages exist, so the spinner coming and going does not move the messages */}
+						{hasMore && <div className='flex h-6 justify-center'>{loadingOlder && <LoaderCircle className='h-5 w-5 animate-spin text-[#641368]' />}</div>}
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
 						{!error && messages.length === 0 && uploads.length === 0 && (
 							<div className='flex justify-center'>
@@ -282,11 +331,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id} data-message-id={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${highlight === msg._id ? 'ring-2 ring-[#641368]' : ''}`}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -301,6 +350,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
 												</svg>
 											))}
+										{msg.status !== 'sending' && msg.status !== 'failed' && (
+											<DropdownMenu>
+												<DropdownMenuTrigger asChild>
+													<button
+														type='button'
+														aria-label='Message options'
+														className='absolute right-1 top-1 z-10 rounded-full bg-inherit p-0.5 text-gray-500 opacity-0 hover:text-gray-800 focus:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100'
+													>
+														<ChevronDown size={16} />
+													</button>
+												</DropdownMenuTrigger>
+												{/* above the open chat, which is a fixed layer (z-[100]) on phones */}
+												<DropdownMenuContent align='end' className='z-[150] w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+													<DropdownMenuItem onSelect={() => toggleStar(msg)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+														{msg.starred ? <StarOff className='text-purple-600' /> : <Star className='text-purple-600' />}
+														{msg.starred ? 'Unstar' : 'Star'}
+													</DropdownMenuItem>
+													<DropdownMenuItem onSelect={() => setTimeout(() => setForwarding(msg), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+														<Forward className='text-purple-600' />
+														Forward
+													</DropdownMenuItem>
+												</DropdownMenuContent>
+											</DropdownMenu>
+										)}
+										{msg.forwarded && (
+											<p className='mb-1 flex items-center gap-1 text-xs italic text-gray-500'>
+												<Forward size={12} /> Forwarded
+											</p>
+										)}
 										{msg.attachments?.map((attachment, index) => (
 											<div className='mb-2 max-w-[100%]' key={index}>
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
@@ -309,6 +387,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{msg.starred && <Star className='h-3 w-3 fill-current' aria-label='Starred' />}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
@@ -452,6 +531,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			{forwarding && <ForwardDialog message={forwarding} onClose={() => setForwarding(null)} />}
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>
