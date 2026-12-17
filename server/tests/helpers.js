@@ -4,6 +4,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const { io: connect } = require('socket.io-client');
 const createApp = require('../src/app');
 const setupSocket = require('../src/socket');
+const { TestClient, generateIdentity } = require('./e2ee-client');
 
 // Boots the whole server on a throw-away in-memory MongoDB and a random port
 const startTestServer = async () => {
@@ -23,9 +24,12 @@ const startTestServer = async () => {
 		return { status: res.status, body: await res.json() };
 	};
 
-	const register = async (name) => {
+	// `keys: false` makes someone who has not opened the app since encryption was added (no public key)
+	const register = async (name, { keys = true } = {}) => {
 		const { body } = await api('POST', '/auth/register', { body: { name, email: `${name.toLowerCase()}@test.dev`, password: 'password123' } });
-		return { token: body.token, user: body.user };
+		const client = new TestClient({ api, user: body.user, token: body.token, identity: await generateIdentity() });
+		if (keys) await client.publish();
+		return { token: body.token, user: body.user, client };
 	};
 
 	const sockets = [];

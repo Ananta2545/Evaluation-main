@@ -12,7 +12,11 @@ const collect = (socket, event) => {
 	return got;
 };
 const settle = (ms = 200) => new Promise((r) => setTimeout(r, ms));
-const send = (socket, chatId, message) => new Promise((r) => socket.emit('newMessage', { chatId, message }, r));
+// `who` types `text` into the group (their app encrypts it); `plain` is what a member's app shows for a message
+const send = (who, chatId, text) => who.client.send(who.sock, chatId, text);
+// what a hostile client sends: a well-formed envelope for a chat it has no keys for
+const forged = (who, chatId) => new Promise((r) => who.sock.emit('newMessage', { chatId, enc: { epoch: 1, iv: Buffer.alloc(12).toString('base64'), ct: Buffer.alloc(40).toString('base64') } }, r));
+const plain = (who, message, chatId = groupId) => who.client.read(chatId, message);
 const listOf = async (who) => (await t.api('GET', '/chats', { token: who.token })).body.chats;
 const messagesOf = async (who, chatId = groupId) => (await t.api('GET', `/messages/${chatId}`, { token: who.token })).body.messages;
 const member = (who, path, method, body) => t.api(method, `/chats/${groupId}/members${path}`, { token: who.token, body });
@@ -20,7 +24,7 @@ const member = (who, path, method, body) => t.api(method, `/chats/${groupId}/mem
 before(async () => {
 	t = await startTestServer();
 	[ann, bob, cat, dan] = [await t.register('Ann'), await t.register('Bob'), await t.register('Cat'), await t.register('Dan')];
-	for (const [name, who] of Object.entries({ ann, bob, cat, dan })) sockets[name] = await t.socketFor(who.token);
+	for (const [name, who] of Object.entries({ ann, bob, cat, dan })) sockets[name] = who.sock = await t.socketFor(who.token);
 });
 after(() => t.stop());
 
@@ -68,7 +72,7 @@ test('outsiders cannot see a group, its messages or send to it', async () => {
 	assert.equal((await t.api('GET', `/chats/${groupId}`, { token: dan.token })).status, 404);
 	assert.equal((await t.api('GET', `/messages/${groupId}`, { token: dan.token })).status, 404);
 	assert.equal((await t.api('PUT', `/messages/read/${groupId}`, { token: dan.token })).status, 404);
-	assert.equal((await send(sockets.dan, groupId, 'let me in')).ok, false);
+	assert.equal((await forged(dan, groupId)).ok, false);
 });
 
 test('group routes are refused on a one-to-one chat', async () => {
@@ -81,10 +85,11 @@ test('group routes are refused on a one-to-one chat', async () => {
 test('a message goes to every other member, and to nobody else', async () => {
 	const danGot = collect(sockets.dan, 'newMessageReceived');
 	const [bobGot, catGot, annSent] = [t.waitFor(sockets.bob, 'newMessageReceived'), t.waitFor(sockets.cat, 'newMessageReceived'), t.waitFor(sockets.ann, 'messageSent')];
-	const ack = await send(sockets.ann, groupId, 'hello team');
+	const ack = await send(ann, groupId, 'hello team');
 	assert.equal(ack.ok, true);
 	const [b, c, a] = await Promise.all([bobGot, catGot, annSent]);
-	assert.equal(b.content, 'hello team');
+	assert.equal(await plain(bob, b), 'hello team');
+	assert.equal(await plain(cat, c), 'hello team');
 	assert.equal(c._id, b._id);
 	assert.equal(a._id, b._id);
 	assert.equal(b.sender, ann.user._id);
@@ -108,7 +113,7 @@ test('ticks: delivered when everyone has it, read only when everyone has read it
 	const annStatus = collect(sockets.ann, 'messages_status');
 	const bobGot = t.waitFor(sockets.bob, 'newMessageReceived');
 	const catGot = t.waitFor(sockets.cat, 'newMessageReceived');
-	await send(sockets.ann, groupId, 'second one');
+	await send(ann, groupId, 'second one');
 	const { _id: id } = await bobGot;
 	await catGot;
 	const statusOf = async () => (await messagesOf(ann)).find((m) => m._id === id).status;
@@ -180,17 +185,18 @@ test('adding a member: they join live, and see only what is sent after they join
 	assert.equal((await danUpdated).members.length, 4);
 
 	const danGot = t.waitFor(sockets.dan, 'newMessageReceived');
-	await send(sockets.bob, groupId, 'welcome Dan');
-	assert.equal((await danGot).content, 'welcome Dan');
+	await send(bob, groupId, 'welcome Dan');
+	assert.equal(await plain(dan, await danGot), 'welcome Dan');
 
-	const seen = (await messagesOf(dan)).map((m) => m.content);
+	const seen = await Promise.all((await messagesOf(dan)).map((m) => plain(dan, m)));
 	assert.ok(seen.includes('welcome Dan'));
 	assert.ok(seen.some((c) => /Ann added Dan/.test(c)));
 	assert.ok(!seen.includes('hello team'), 'no history from before Dan joined');
 	assert.ok(!seen.includes('second one'));
 	// older messages are not "unread" for Dan, and keep their ticks (Dan does not hold them back)
 	assert.equal((await listOf(dan)).find((c) => c._id === groupId).unreadCount, 1);
-	assert.equal((await messagesOf(ann)).find((m) => m.content === 'hello team').status, 'read');
+	const old = await Promise.all((await messagesOf(ann)).map(async (m) => ({ m, text: await plain(ann, m) })));
+	assert.equal(old.find((x) => x.text === 'hello team').m.status, 'read');
 });
 
 test('promoting and demoting admins', async () => {
@@ -209,7 +215,7 @@ test('removing a member: they are told, lose access, and stop holding back the t
 	const catRemoved = t.waitFor(sockets.cat, 'removedFromChat');
 	const catGot = collect(sockets.cat, 'newMessageReceived');
 	const [bobGot, annStatus] = [t.waitFor(sockets.bob, 'newMessageReceived'), collect(sockets.ann, 'messages_status')];
-	await send(sockets.ann, groupId, 'before Cat goes');
+	await send(ann, groupId, 'before Cat goes');
 	const { _id: id } = await bobGot;
 	await settle();
 	for (const who of ['bob', 'dan']) sockets[who].emit('messages_read', { chatId: groupId, messageIds: [id] });
@@ -227,11 +233,11 @@ test('removing a member: they are told, lose access, and stop holding back the t
 
 	assert.equal((await t.api('GET', `/chats/${groupId}`, { token: cat.token })).status, 404);
 	assert.equal((await t.api('GET', `/messages/${groupId}`, { token: cat.token })).status, 404);
-	assert.equal((await send(sockets.cat, groupId, 'still here?')).ok, false);
+	assert.equal((await forged(cat, groupId)).ok, false);
 	assert.equal((await listOf(cat)).some((c) => c._id === groupId), false);
-	await send(sockets.ann, groupId, 'Cat cannot see this');
+	await send(ann, groupId, 'Cat cannot see this');
 	await settle();
-	assert.equal(catGot.filter((m) => m.content === 'Cat cannot see this').length, 0);
+	assert.equal(catGot.length, 0);
 	assert.equal((await member(ann, `/${cat.user._id}`, 'DELETE')).status, 404); // not in the group any more
 });
 
