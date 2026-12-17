@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, setReaction } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -48,6 +48,21 @@ const setupSocket = (httpServer) => {
 	io.on('connection', (socket) => {
 		const me = socket.data.userId;
 		socket.join(userRoom(me));
+
+		socket.on('setReaction', async (payload, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const { chatId, messageId, emoji } = payload ?? {};
+				const chat = typeof chatId === 'string' && await findChatFor(chatId, me);
+				if (!chat || !(await setReaction(chat, me, messageId, emoji))) {
+					return reply({ ok: false, error: 'Invalid reaction or unavailable message' });
+				}
+				reply({ ok: true });
+			} catch (err) {
+				console.error('[socket] setReaction failed:', err.message);
+				reply({ ok: false, error: 'Could not update reaction' });
+			}
+		});
 
 		socket.on('newMessage', async (payload = {}, ack) => {
 			const reply = typeof ack === 'function' ? ack : () => {};
