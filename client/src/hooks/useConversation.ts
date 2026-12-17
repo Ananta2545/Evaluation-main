@@ -99,6 +99,11 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat !== chatId) return;
+		setMessages((prev) => mergeMessages(prev, [msg]));
+	});
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -164,6 +169,22 @@ export const useConversation = (chatId: string) => {
 		[chatId, me, socket, emitText]
 	);
 
+	const editMessage = useCallback(async (messageId: string, text: string) => {
+		const content = text.trim();
+		if (!content) {
+			toast.error('Message cannot be empty');
+			return false;
+		}
+		try {
+			const { data } = await api.patch(`/messages/${messageId}`, { content });
+			setMessages((prev) => mergeMessages(prev, [data.message]));
+			return true;
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not edit message'));
+			return false;
+		}
+	}, []);
+
 	const retry = useCallback(
 		(id: string) => {
 			const p = pending.current.get(id);
@@ -191,5 +212,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, editMessage, retry, notifyTyping };
 };

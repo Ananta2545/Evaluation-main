@@ -53,6 +53,7 @@ Client → server
 | Event | Payload | Notes |
 | --- | --- | --- |
 | `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `editMessage` | `{ messageId, content }` + ack `{ ok, message?, error? }` | sender only, within 15 minutes |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
@@ -63,6 +64,7 @@ Server → client
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
+| `messageEdited` | message DTO | both participants' apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
@@ -80,6 +82,7 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `PATCH /messages/:messageId` | edit a message's text within 15 minutes (`{ content }`) |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
 
