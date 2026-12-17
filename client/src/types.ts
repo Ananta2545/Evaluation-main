@@ -7,6 +7,11 @@ export interface User {
 	lastSeenAt?: string | null;
 }
 
+export interface Reaction {
+    user: string;
+    emoji: string;
+}
+
 export type MessageStatus = 'sending' | 'failed' | 'sent' | 'delivered' | 'read';
 
 export interface Attachment {
@@ -27,6 +32,7 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	reactions?: Reaction[];
 }
 
 export interface Partner extends User {
