@@ -77,8 +77,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			const dx = e.clientX - g.startX;
 			const dy = e.clientY - g.startY;
 			if (!g.active) {
-				// Vertical movement wins: that is the reader scrolling, so leave the bubble alone
-				if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+				// Only a clearly vertical drag gives up: that is the reader scrolling (on touch the
+				// browser takes the scroll over anyway). A mild diagonal, common with a trackpad,
+				// must not kill the swipe before it has even started
+				if (Math.abs(dy) > 24 && Math.abs(dy) > 2 * Math.abs(dx)) {
 					gesture.current = null;
 					return;
 				}
@@ -104,6 +106,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			gesture.current = null;
 			setSwipe(null);
 		},
+		// Dragging selected message text would start a native drag and cancel the swipe
+		onDragStart: (e: React.DragEvent<HTMLDivElement>) => e.preventDefault(),
 		onClickCapture: (e: React.MouseEvent<HTMLDivElement>) => {
 			if (Date.now() < suppressClickUntil.current) {
 				e.preventDefault();
@@ -394,7 +398,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{...swipeHandlers(msg)}
 										style={{ transform: swipeDx ? `translateX(${swipeDx}px)` : undefined }}
 										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm [touch-action:pan-y] lg:max-w-2xl ${
-											swipeDx ? 'cursor-grabbing select-none transition-shadow' : 'transition-[transform,box-shadow] duration-200 ease-out'
+											swipeDx ? 'cursor-grabbing select-none transition-shadow' : 'cursor-grab transition-[transform,box-shadow] duration-200 ease-out'
 										} ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'} ${
 											showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''
 										} ${highlightedId === msg._id ? 'ring-2 ring-purple-500 ring-offset-2' : ''}`}
