@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, toggleReaction } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -88,6 +88,23 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
+
+		socket.on('reactMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const { reactions } = await toggleReaction({
+					chat,
+					messageId: payload.messageId,
+					userId: me,
+					emoji: payload.emoji ?? '',
+				});
+				reply({ ok: true, reactions });
+			} catch (err) {
+				reply({ ok: false, error: err.status ? err.message : 'Could not update reaction' });
+			}
+		});
 
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open

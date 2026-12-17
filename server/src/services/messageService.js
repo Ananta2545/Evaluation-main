@@ -1,11 +1,13 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
+const HttpError = require('../utils/httpError');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +59,34 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Toggles or replaces a user's reaction on a message in `chat`, persists it, and notifies both participants' apps.
+ * Passing the same emoji removes the reaction; passing a different allowed emoji replaces it.
+ */
+const toggleReaction = async ({ chat, messageId, userId, emoji }) => {
+	if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const normalized = typeof emoji === 'string' ? emoji.trim() : '';
+	if (normalized && !ALLOWED_REACTIONS.includes(normalized)) throw new HttpError(400, 'Unsupported reaction emoji');
+
+	const message = await Message.findOne({ _id: messageId, chat: chat._id });
+	if (!message) throw new HttpError(404, 'Message not found');
+
+	const uid = String(userId);
+	const existing = (message.reactions || []).find((r) => String(r.user) === uid);
+	const nextReactions = (message.reactions || []).filter((r) => String(r.user) !== uid);
+
+	if (normalized && existing?.emoji !== normalized) {
+		nextReactions.push({ user: userId, emoji: normalized });
+	}
+
+	message.reactions = nextReactions;
+	await message.save();
+
+	const dto = toMessageDto(message);
+	const payload = { chatId: String(chat._id), messageId: dto._id, reactions: dto.reactions };
+	emitToUser(userId, 'messageReaction', payload);
+	emitToUser(otherParticipant(chat, userId), 'messageReaction', payload);
+	return { message, dto, reactions: dto.reactions };
+};
+
+module.exports = { createMessage, advanceStatus, toggleReaction, ALLOWED_REACTIONS, isOnline };

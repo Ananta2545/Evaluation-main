@@ -1,10 +1,11 @@
+const mongoose = require('mongoose');
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, toggleReaction } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +58,19 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:messageId/reaction { emoji }
+const reactToMessage = asyncHandler(async (req, res) => {
+	if (!mongoose.isValidObjectId(req.params.messageId)) throw new HttpError(400, 'Invalid message id');
+	const existing = await Message.findById(req.params.messageId, { chat: 1 }).lean();
+	if (!existing) throw new HttpError(404, 'Message not found');
+	const chat = await requireChatFor(existing.chat, req.user._id);
+	const { reactions } = await toggleReaction({
+		chat,
+		messageId: req.params.messageId,
+		userId: req.user._id,
+		emoji: req.body?.emoji ?? '',
+	});
+	res.json({ success: true, messageId: String(req.params.messageId), reactions });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };
