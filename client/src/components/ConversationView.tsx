@@ -13,6 +13,7 @@ import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
+import { ReactionPickerButton, ReactionPills } from './MessageReactions';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, reactToMessage } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,6 +35,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [activeReactionMessageId, setActiveReactionMessageId] = useState<string | null>(null);
+	const longPressTimer = useRef<ReturnType<typeof setTimeout>>();
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -281,13 +284,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const canReact = msg.status !== 'sending' && msg.status !== 'failed';
+							const startLongPress = () => {
+								if (!canReact) return;
+								clearTimeout(longPressTimer.current);
+								longPressTimer.current = setTimeout(() => setActiveReactionMessageId(msg._id), 450);
+							};
+							const cancelLongPress = () => clearTimeout(longPressTimer.current);
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
+								<div className={`flex flex-col ${isUserMessage ? 'items-end' : 'items-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									<div className={`group flex max-w-full items-center ${isUserMessage ? 'justify-end' : 'justify-start'}`}>
+										{canReact && (
+											<ReactionPickerButton
+												isUserMessage={isUserMessage}
+												open={activeReactionMessageId === msg._id}
+												onOpenChange={(open) => setActiveReactionMessageId(open ? msg._id : null)}
+												onReact={(emoji) => reactToMessage(msg._id, emoji)}
+											/>
+										)}
+										<div
+											onTouchStart={startLongPress}
+											onTouchEnd={cancelLongPress}
+											onTouchMove={cancelLongPress}
+											onTouchCancel={cancelLongPress}
+											className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+												isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
 											(isUserMessage ? (
@@ -324,7 +347,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
+										</div>
 									</div>
+									<ReactionPills
+										reactions={msg.reactions}
+										currentUserId={user?._id}
+										isUserMessage={isUserMessage}
+										onReact={(emoji) => reactToMessage(msg._id, emoji)}
+									/>
 								</div>
 							);
 						})}
