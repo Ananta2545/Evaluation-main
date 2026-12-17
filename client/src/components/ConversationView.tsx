@@ -344,7 +344,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 															<ChevronDown className='h-4 w-4' />
 														</button>
 													</DropdownMenuTrigger>
-													<DropdownMenuContent align={isUserMessage ? 'end' : 'start'} className='w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+													{/* z-[150]: above the chat panel, which is a fixed z-[100] layer on narrow screens, and below dialogs (z-[200]) */}
+													<DropdownMenuContent align={isUserMessage ? 'end' : 'start'} className='z-[150] w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
 														{/* deferred, so the menu has closed (and let go of focus) before the dialog opens */}
 														<DropdownMenuItem onSelect={() => setTimeout(() => setToDelete(msg), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-red-600 focus:bg-red-50 focus:text-red-700'>
 															<Trash2 size={16} />
