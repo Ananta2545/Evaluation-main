@@ -24,7 +24,8 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
-	type?: 'text';
+	/** `system` is a notice about the chat itself ("Ann added Bob"): no sender bubble, no ticks */
+	type?: 'text' | 'system';
 	status: MessageStatus;
 	createdAt: string;
 }
@@ -35,6 +36,7 @@ export interface Partner extends User {
 
 export interface LastMessage {
 	_id?: string;
+	type?: 'text' | 'system';
 	content: string;
 	hasAttachments: boolean;
 	senderId: string;
@@ -44,7 +46,14 @@ export interface LastMessage {
 
 export interface ChatSummary {
 	_id: string;
+	isGroup?: boolean;
+	/** one-to-one: the other person. Group: null */
 	partner: Partner | null;
+	/** groups only */
+	name?: string;
+	members?: User[];
+	/** groups only: ids of the admins */
+	admins?: string[];
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
