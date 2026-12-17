@@ -108,6 +108,29 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
+	// B4: partner (or we on another device) edited a message
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === msg._id ? { ...m, content: msg.content, editedAt: msg.editedAt } : m)));
+	});
+
+	// B3: a message was deleted
+	useSocketEvent<{ chatId: string; messageId: string; forEveryone: boolean; message: Message | null }>('messageDeleted', (e) => {
+		if (e.chatId !== chatId) return;
+		if (e.forEveryone && e.message) {
+			setMessages((prev) => prev.map((m) => (m._id === e.messageId ? e.message! : m)));
+		} else {
+			// delete for me — remove from local list
+			setMessages((prev) => prev.filter((m) => m._id !== e.messageId));
+		}
+	});
+
+	// B2: a reaction was added/changed/removed
+	useSocketEvent<Message>('messageReaction', (msg) => {
+		if (msg.chat !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === msg._id ? { ...m, reactions: msg.reactions } : m)));
+	});
+
 	const emitText = useCallback(
 		(id: string, text: string) => {
 			if (!socket) return setStatus(id, 'failed');
@@ -151,17 +174,35 @@ export const useConversation = (chatId: string) => {
 	);
 
 	const send = useCallback(
-		(text: string) => {
+		(text: string, replyTo?: { _id: string; content: string; sender: string } | null) => {
 			const content = text.trim();
 			if (!content) return;
 			const id = makeMessageId();
-			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
+			setMessages((prev) =>
+				mergeMessages(prev, [{
+					_id: id,
+					chat: chatId,
+					sender: me,
+					content,
+					status: 'sending',
+					createdAt: new Date().toISOString(),
+					replyTo: replyTo ?? null,
+				}])
+			);
 			pending.current.set(id, { text: content });
-			emitText(id, content);
+			// pass replyTo to the server via socket
+			if (!socket) return setStatus(id, 'failed');
+			socket.timeout(SEND_TIMEOUT_MS).emit(
+				'newMessage',
+				{ chatId, message: content, _id: id, replyTo: replyTo ?? null },
+				(err: Error | null, res?: { ok: boolean }) => {
+					if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
+				}
+			);
 			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
 		},
-		[chatId, me, socket, emitText]
+		[chatId, me, socket, setStatus]
 	);
 
 	const retry = useCallback(
@@ -191,5 +232,41 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	// B4: edit a message
+	const editMessage = useCallback(
+		(messageId: string, content: string): Promise<void> =>
+			new Promise((resolve, reject) => {
+				if (!socket) return reject(new Error('Not connected'));
+				socket.emit('editMessage', { chatId, messageId, content }, (res: { ok: boolean; error?: string }) => {
+					res.ok ? resolve() : reject(new Error(res.error || 'Could not edit'));
+				});
+			}),
+		[socket, chatId]
+	);
+
+	// B3: delete a message
+	const deleteMessage = useCallback(
+		(messageId: string, forEveryone: boolean): Promise<void> =>
+			new Promise((resolve, reject) => {
+				if (!socket) return reject(new Error('Not connected'));
+				socket.emit('deleteMessage', { chatId, messageId, forEveryone }, (res: { ok: boolean; error?: string }) => {
+					res.ok ? resolve() : reject(new Error(res.error || 'Could not delete'));
+				});
+			}),
+		[socket, chatId]
+	);
+
+	// B2: react to a message
+	const reactToMessage = useCallback(
+		(messageId: string, emoji: string): Promise<void> =>
+			new Promise((resolve, reject) => {
+				if (!socket) return reject(new Error('Not connected'));
+				socket.emit('reactToMessage', { chatId, messageId, emoji }, (res: { ok: boolean; error?: string }) => {
+					res.ok ? resolve() : reject(new Error(res.error || 'Could not save reaction'));
+				});
+			}),
+		[socket, chatId]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, editMessage, deleteMessage, reactToMessage };
 };

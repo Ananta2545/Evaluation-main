@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Search, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -26,7 +26,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, editMessage, deleteMessage, reactToMessage } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,6 +34,80 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [replyingTo, setReplyingTo] = useState<{ _id: string; content: string; sender: string } | null>(null);
+	const [editingMsg, setEditingMsg] = useState<{ _id: string; content: string } | null>(null);
+	const [editText, setEditText] = useState('');
+	const [deletingMsg, setDeletingMsg] = useState<{ _id: string } | null>(null);
+	const [activeReactionPicker, setActiveReactionPicker] = useState<string | null>(null);
+
+	// Reactions are driven entirely from msg.reactions (server state).
+	// Local state only tracks which picker is open.
+	const myReactionFor = (msgId: string) => {
+		const msg = messages.find((m) => m._id === msgId);
+		return msg?.reactions?.find((r) => r.userId === user?._id)?.emoji ?? null;
+	};
+
+	const reactionCountsFor = (msgId: string) => {
+		const msg = messages.find((m) => m._id === msgId);
+		const counts: Record<string, number> = {};
+		for (const r of msg?.reactions ?? []) counts[r.emoji] = (counts[r.emoji] ?? 0) + 1;
+		return counts;
+	};
+
+	// ---- Search ----
+	const [searchOpen, setSearchOpen] = useState(false);
+	const [searchQuery, setSearchQuery] = useState('');
+	const [searchIndex, setSearchIndex] = useState(0); // which match is currently highlighted
+	const searchInputRef = useRef<HTMLInputElement>(null);
+	const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+	const searchQuery_trimmed = searchQuery.trim().toLowerCase();
+	const matchingIds = searchQuery_trimmed
+		? messages.filter((m) => m.content?.toLowerCase().includes(searchQuery_trimmed)).map((m) => m._id)
+		: [];
+
+	const openSearch = () => { setSearchOpen(true); setTimeout(() => searchInputRef.current?.focus(), 50); };
+	const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); setSearchIndex(0); };
+
+	// Scroll to the currently highlighted match
+	useEffect(() => {
+		if (!matchingIds.length) return;
+		const id = matchingIds[searchIndex];
+		if (id) messageRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+	}, [searchIndex, matchingIds.length]);
+
+	const goNext = () => setSearchIndex((i) => (i + 1) % matchingIds.length);
+	const goPrev = () => setSearchIndex((i) => (i - 1 + matchingIds.length) % matchingIds.length);
+
+	// Helper: wrap matched text in a yellow highlight span
+	const highlightText = (text: string) => {
+		if (!searchQuery_trimmed) return <>{text}</>;
+		const parts = text.split(new RegExp(`(${searchQuery_trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
+		return (
+			<>
+				{parts.map((part, i) =>
+					part.toLowerCase() === searchQuery_trimmed
+						? <mark key={i} className='rounded bg-yellow-300 px-0.5 text-black'>{part}</mark>
+						: part
+				)}
+			</>
+		);
+	};
+
+	const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '👎'];
+
+	const toggleReaction = (msgId: string, emoji: string) => {
+		setActiveReactionPicker(null);
+		reactToMessage(msgId, emoji).catch(() => toast.error('Could not save reaction'));
+	};
+
+	// Close reaction picker when clicking outside
+	useEffect(() => {
+		if (!activeReactionPicker) return;
+		const handler = () => setActiveReactionPicker(null);
+		document.addEventListener('click', handler);
+		return () => document.removeEventListener('click', handler);
+	}, [activeReactionPicker]);
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -209,8 +283,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const handleEnterSend = () => {
 		sendStagedFiles();
 		if (newMessage.trim()) {
-			send(newMessage);
+			send(newMessage, replyingTo);
 			setNewMessage('');
+			setReplyingTo(null);
 			messageInputRef.current?.focus();
 		}
 	};
@@ -218,26 +293,73 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	return (
 		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
 			{/* Header */}
-			<div className='sticky top-0 z-20 flex flex-shrink-0 items-center justify-between border-b bg-white px-4 py-3 shadow-sm'>
-				<div className='flex min-w-0 flex-1 items-center gap-3'>
-					<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
-						<MdArrowBack size={24} />
-					</Button>
-					<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
-						<img
-							className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
-							src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
-							onError={(e) => {
-								e.currentTarget.src = personPic;
-							}}
-							alt='profile'
-						/>
-						<div className='flex min-w-0 flex-1 flex-col'>
-							<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
-							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+			<div className='sticky top-0 z-20 flex flex-shrink-0 flex-col border-b bg-white shadow-sm'>
+				<div className='flex items-center justify-between px-4 py-3'>
+					<div className='flex min-w-0 flex-1 items-center gap-3'>
+						<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
+							<MdArrowBack size={24} />
+						</Button>
+						<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
+							<img
+								className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
+								src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
+								onError={(e) => { e.currentTarget.src = personPic; }}
+								alt='profile'
+							/>
+							<div className='flex min-w-0 flex-1 flex-col'>
+								<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
+								<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+							</div>
 						</div>
 					</div>
+					{/* Search toggle button */}
+					<Button
+						variant='ghost'
+						size='icon'
+						aria-label='Search in chat'
+						onClick={searchOpen ? closeSearch : openSearch}
+						className='ml-1 shrink-0 text-gray-500 hover:text-purple-700'
+					>
+						{searchOpen ? <X size={20} /> : <Search size={20} />}
+					</Button>
 				</div>
+
+				{/* Search bar — slides in below the header row */}
+				{searchOpen && (
+					<div className='flex items-center gap-2 border-t border-gray-100 px-3 pb-2 pt-1.5'>
+						<div className='flex min-w-0 flex-1 items-center gap-2 rounded-full bg-gray-100 px-3 py-1.5'>
+							<Search size={15} className='shrink-0 text-gray-400' />
+							<input
+								ref={searchInputRef}
+								type='text'
+								value={searchQuery}
+								onChange={(e) => { setSearchQuery(e.target.value); setSearchIndex(0); }}
+								onKeyDown={(e) => { if (e.key === 'Enter') { e.shiftKey ? goPrev() : goNext(); } if (e.key === 'Escape') closeSearch(); }}
+								placeholder='Search messages…'
+								className='min-w-0 flex-1 bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400'
+							/>
+							{searchQuery && (
+								<button type='button' onClick={() => { setSearchQuery(''); setSearchIndex(0); searchInputRef.current?.focus(); }} className='text-gray-400 hover:text-gray-600'>
+									<X size={14} />
+								</button>
+							)}
+						</div>
+						{/* Match counter + navigation */}
+						{searchQuery_trimmed && (
+							<div className='flex shrink-0 items-center gap-1'>
+								<span className='min-w-[48px] text-center text-xs text-gray-500'>
+									{matchingIds.length === 0 ? 'No results' : `${searchIndex + 1} / ${matchingIds.length}`}
+								</span>
+								<button type='button' aria-label='Previous match' onClick={goPrev} disabled={matchingIds.length === 0} className='flex h-7 w-7 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 disabled:opacity-30'>
+									<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2'><path d='M18 15l-6-6-6 6'/></svg>
+								</button>
+								<button type='button' aria-label='Next match' onClick={goNext} disabled={matchingIds.length === 0} className='flex h-7 w-7 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 disabled:opacity-30'>
+									<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2'><path d='M6 9l6 6 6-6'/></svg>
+								</button>
+							</div>
+						)}
+					</div>
+				)}
 			</div>
 
 			<div
@@ -282,48 +404,190 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
-										{showTail &&
-											(isUserMessage ? (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
-													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
-												</svg>
-											) : (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
-													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
-													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
-												</svg>
-											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+								<div className={`group flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									{/* Dropdown trigger — appears on hover next to the bubble */}
+									<div className={`flex items-center gap-1 ${isUserMessage ? 'order-first mr-1' : 'order-last ml-1'}`}>
+										<DropdownMenu>
+											<DropdownMenuTrigger asChild>
+												<button
+													type='button'
+													aria-label='Message options'
+													className='flex h-6 w-6 items-center justify-center rounded-full text-gray-400 opacity-0 transition-opacity hover:bg-gray-200 hover:text-gray-600 group-hover:opacity-100 focus:opacity-100'
+												>
+													<svg width='16' height='16' viewBox='0 0 24 24' fill='currentColor'>
+														<circle cx='12' cy='5' r='2' />
+														<circle cx='12' cy='12' r='2' />
+														<circle cx='12' cy='19' r='2' />
+													</svg>
+												</button>
+											</DropdownMenuTrigger>
+											<DropdownMenuContent side={isUserMessage ? 'left' : 'right'} align='start' className='w-40 rounded-xl border-gray-200 p-1 shadow-lg'>
+												<DropdownMenuItem
+													onSelect={() => setReplyingTo({ _id: msg._id, content: msg.content, sender: msg.sender })}
+													className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+												>
+													↩ Reply
+												</DropdownMenuItem>
+												{!msg.deletedForEveryone && (
+													<DropdownMenuItem
+														onSelect={() => setTimeout(() => setActiveReactionPicker(msg._id), 0)}
+														className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+													>
+														😊 React
+													</DropdownMenuItem>
+												)}
+												{msg.content && !msg.deletedForEveryone && (
+													<DropdownMenuItem
+														onSelect={() => navigator.clipboard.writeText(msg.content)}
+														className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+													>
+														📋 Copy
+													</DropdownMenuItem>
+												)}
+												{isUserMessage && !msg.attachments?.length && !msg.deletedForEveryone && (() => {
+													const withinWindow = Date.now() - new Date(msg.createdAt).getTime() <= 15 * 60 * 1000;
+													return withinWindow ? (
+														<DropdownMenuItem
+															onSelect={() => { setEditingMsg({ _id: msg._id, content: msg.content }); setEditText(msg.content); }}
+															className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+														>
+															✏️ Edit
+														</DropdownMenuItem>
+													) : null;
+												})()}
+												{isUserMessage && (
+													<DropdownMenuItem
+														onSelect={() => setDeletingMsg({ _id: msg._id })}
+														className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-red-600 focus:bg-red-50 focus:text-red-700'
+													>
+														🗑️ Delete
+													</DropdownMenuItem>
+												)}
+											</DropdownMenuContent>
+										</DropdownMenu>
+									</div>
+
+									<div className='relative' ref={(el) => { messageRefs.current[msg._id] = el; }}>
+										{/* Search match highlight ring on the bubble wrapper */}
+										{/* Emoji picker — floats above the bubble when open */}
+										{activeReactionPicker === msg._id && (
+											<div
+												className={`absolute bottom-full z-30 mb-1 flex gap-1 rounded-2xl border border-gray-200 bg-white px-2 py-1.5 shadow-lg ${isUserMessage ? 'right-0' : 'left-0'}`}
+											>
+												{REACTION_EMOJIS.map((emoji) => (
+													<button
+														key={emoji}
+														type='button'
+														onClick={() => toggleReaction(msg._id, emoji)}
+														className={`flex h-8 w-8 items-center justify-center rounded-full text-lg transition-transform hover:scale-125 ${myReactionFor(msg._id) === emoji ? 'bg-purple-100 ring-2 ring-purple-400' : 'hover:bg-gray-100'}`}
+													>
+														{emoji}
+													</button>
+												))}
+												<button
+													type='button'
+													aria-label='Close'
+													onClick={() => setActiveReactionPicker(null)}
+													className='ml-1 flex h-8 w-8 items-center justify-center rounded-full text-gray-400 hover:bg-gray-100 hover:text-gray-600'
+												>
+													<X size={13} />
+												</button>
 											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
-										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
-												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'failed' && (
-														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
-															Not sent, tap to retry
-														</button>
-													)}
-													{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
-													{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
-												</span>
+										)}
+
+										<div
+											className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+												isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${
+												matchingIds.includes(msg._id)
+													? matchingIds[searchIndex] === msg._id
+														? 'ring-2 ring-yellow-400'
+														: 'ring-1 ring-yellow-200'
+													: ''
+											}`}
+										>
+											{/* Pointed tail */}
+											{showTail &&
+												(isUserMessage ? (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
+														<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
+													</svg>
+												) : (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
+														<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
+														<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
+													</svg>
+												))}
+											{msg.attachments?.map((attachment, index) => (
+												<div className='mb-2 max-w-[100%]' key={index}>
+													<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+												</div>
+											))}
+											{/* B1: quoted reply block */}
+											{msg.replyTo?._id && (
+												<div className={`mb-2 rounded-lg border-l-4 px-2.5 py-1.5 ${isUserMessage ? 'border-purple-400 bg-[#f5d0f5]' : 'border-purple-400 bg-gray-100'}`}>
+													<p className='text-[11px] font-semibold text-purple-700'>
+														{msg.replyTo.sender === user?._id ? 'You' : partner?.name || 'User'}
+													</p>
+													<p className='truncate text-xs text-gray-600'>
+														{msg.replyTo.content || '📎 Attachment'}
+													</p>
+												</div>
 											)}
-										</p>
+
+											{msg.deletedForEveryone ? (
+												<p className='flex items-center gap-1.5 italic text-sm text-gray-400'>
+													<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' className='shrink-0 opacity-60'><polyline points='3 6 5 6 21 6'/><path d='M19 6l-1 14H6L5 6'/><path d='M10 11v6'/><path d='M14 11v6'/><path d='M9 6V4h6v2'/></svg>
+													This message was deleted
+												</p>
+											) : (
+												msg.content && (
+													searchQuery_trimmed
+														? <p className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base'>{highlightText(msg.content.trim())}</p>
+														: <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />
+												)
+											)}
+											<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+												{msg.editedAt && !msg.deletedForEveryone && (
+													<span className='italic opacity-70'>edited</span>
+												)}
+												<span>{formatClock(msg.createdAt)}</span>
+												{isUserMessage && (
+													<span>
+														{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'failed' && (
+															<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
+																Not sent, tap to retry
+															</button>
+														)}
+														{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
+														{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
+													</span>
+												)}
+											</p>
+										</div>
+
+										{/* Reaction pills shown below the bubble */}
+										{Object.keys(reactionCountsFor(msg._id)).length > 0 && (
+											<div className={`mt-1 flex flex-wrap gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'}`}>
+												{Object.entries(reactionCountsFor(msg._id)).map(([emoji, count]) => (
+													<button
+														key={emoji}
+														type='button'
+														onClick={() => toggleReaction(msg._id, emoji)}
+														className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors ${
+															myReactionFor(msg._id) === emoji
+																? 'border-purple-400 bg-purple-100 text-purple-700'
+																: 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+														}`}
+													>
+														<span>{emoji}</span>
+														<span className='font-medium'>{count}</span>
+													</button>
+												))}
+											</div>
+										)}
 									</div>
 								</div>
 							);
@@ -361,6 +625,26 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							</div>
 						</div>
 					</div>
+				</div>
+			)}
+
+			{/* Reply preview bar — shown above the input when replying */}
+			{replyingTo && (
+				<div className='flex items-center gap-2 border-t border-purple-100 bg-purple-50 px-4 py-2'>
+					<div className='min-w-0 flex-1 border-l-4 border-purple-500 pl-2'>
+						<p className='text-xs font-semibold text-purple-700'>
+							{replyingTo.sender === user?._id ? 'You' : partner?.name || 'User'}
+						</p>
+						<p className='truncate text-xs text-gray-600'>{replyingTo.content || '📎 Attachment'}</p>
+					</div>
+					<button
+						type='button'
+						aria-label='Cancel reply'
+						onClick={() => setReplyingTo(null)}
+						className='flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-gray-400 hover:bg-gray-200 hover:text-gray-600'
+					>
+						<X size={14} />
+					</button>
 				</div>
 			)}
 
@@ -464,6 +748,85 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							Cancel
 						</Button>
 						<Button onClick={sendAudioMessage}>Send Voice Message</Button>
+					</div>
+				</DialogContent>
+			</Dialog>
+
+			{/* Edit Message Dialog */}
+			<Dialog open={!!editingMsg} onOpenChange={(open) => { if (!open) setEditingMsg(null); }}>
+				<DialogContent>
+					<DialogTitle>Edit Message</DialogTitle>
+					{editingMsg && (() => {
+						const msg = messages.find((m) => m._id === editingMsg._id);
+						const ageMs = msg ? Date.now() - new Date(msg.createdAt).getTime() : 0;
+						const remainingMs = 15 * 60 * 1000 - ageMs;
+						const remainingMin = Math.ceil(remainingMs / 60000);
+						return remainingMs > 0
+							? <p className='text-xs text-gray-400'>{remainingMin} minute{remainingMin !== 1 ? 's' : ''} left to edit</p>
+							: <p className='text-xs text-red-500'>Edit window has passed — this message can no longer be edited</p>;
+					})()}
+					<textarea
+						className='mt-2 w-full rounded-lg border border-gray-200 p-3 text-sm text-gray-900 outline-none focus:border-purple-400 focus:ring-1 focus:ring-purple-200'
+						rows={2}
+						value={editText}
+						onChange={(e) => setEditText(e.target.value)}
+						maxLength={4000}
+					/>
+					<div className='mt-4 flex justify-end gap-2'>
+						<Button variant='ghost' onClick={() => setEditingMsg(null)}>Cancel</Button>
+						<Button
+							onClick={() => {
+								if (!editText.trim() || !editingMsg) return;
+								editMessage(editingMsg._id, editText)
+									.then(() => setEditingMsg(null))
+									.catch((err) => toast.error(err.message || 'Could not edit message'));
+							}}
+							disabled={!editText.trim() || (() => {
+								const msg = messages.find((m) => m._id === editingMsg?._id);
+								return msg ? Date.now() - new Date(msg.createdAt).getTime() > 15 * 60 * 1000 : false;
+							})()}
+						>
+							Save
+						</Button>
+					</div>
+				</DialogContent>
+			</Dialog>
+
+			{/* Delete Message Dialog */}
+			<Dialog open={!!deletingMsg} onOpenChange={(open) => { if (!open) setDeletingMsg(null); }}>
+				<DialogContent>
+					<DialogTitle>Delete Message</DialogTitle>
+					<div className='mt-4 flex flex-col gap-2'>
+						<Button
+							variant='ghost'
+							className='justify-start text-gray-700 hover:bg-gray-100'
+							onClick={() => {
+								if (!deletingMsg) return;
+								deleteMessage(deletingMsg._id, false)
+									.then(() => setDeletingMsg(null))
+									.catch((err) => toast.error(err.message || 'Could not delete message'));
+							}}
+						>
+							Delete for me
+						</Button>
+						{(() => {
+							const msg = messages.find((m) => m._id === deletingMsg?._id);
+							const withinWindow = msg ? Date.now() - new Date(msg.createdAt).getTime() <= 15 * 60 * 1000 : false;
+							return withinWindow ? (
+								<Button
+									className='justify-start bg-red-600 text-white hover:bg-red-700'
+									onClick={() => {
+										if (!deletingMsg) return;
+										deleteMessage(deletingMsg._id, true)
+											.then(() => setDeletingMsg(null))
+											.catch((err) => toast.error(err.message || 'Could not delete message'));
+									}}
+								>
+									Delete for everyone
+								</Button>
+							) : null;
+						})()}
+						<Button variant='ghost' onClick={() => setDeletingMsg(null)}>Cancel</Button>
 					</div>
 				</DialogContent>
 			</Dialog>

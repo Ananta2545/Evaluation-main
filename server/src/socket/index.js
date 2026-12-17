@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, editMessage, deleteMessage, reactToMessage } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -57,8 +57,25 @@ const setupSocket = (httpServer) => {
 				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
-				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+
+				// B1: validate replyTo belongs to the same chat and snapshot it
+				let replyTo = null;
+				if (payload.replyTo?._id) {
+					const mongoose = require('mongoose');
+					if (mongoose.isValidObjectId(payload.replyTo._id)) {
+						const Message = require('../models/message.model');
+						const original = await Message.findOne({ _id: payload.replyTo._id, chat: chat._id }, { content: 1, sender: 1 }).lean();
+						if (original) {
+							replyTo = {
+								_id: original._id,
+								content: original.deletedForEveryone ? '' : (original.content || ''),
+								sender: original.sender,
+							};
+						}
+					}
+				}
+
+				await createMessage({ chat, senderId: me, id: payload._id, content, replyTo });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
@@ -88,6 +105,49 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
+
+		// B4: edit a message via socket
+		socket.on('editMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const content = String(payload.content ?? '').trim();
+				if (!content) return reply({ ok: false, error: 'Content is required' });
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const dto = await editMessage({ messageId: payload.messageId, senderId: me, content, chat });
+				reply({ ok: true, message: dto });
+			} catch (err) {
+				reply({ ok: false, error: err.message || 'Could not edit the message' });
+			}
+		});
+
+		// B3: delete a message via socket
+		socket.on('deleteMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				await deleteMessage({ messageId: payload.messageId, senderId: me, chat, forEveryone: !!payload.forEveryone });
+				reply({ ok: true });
+			} catch (err) {
+				reply({ ok: false, error: err.message || 'Could not delete the message' });
+			}
+		});
+
+		// B2: react to a message via socket
+		socket.on('reactToMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const emoji = String(payload.emoji ?? '').trim();
+				if (!emoji) return reply({ ok: false, error: 'Emoji is required' });
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const dto = await reactToMessage({ messageId: payload.messageId, userId: me, emoji, chat });
+				reply({ ok: true, message: dto });
+			} catch (err) {
+				reply({ ok: false, error: err.message || 'Could not save reaction' });
+			}
+		});
 
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open
