@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Smile, Search, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -19,9 +19,49 @@ import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
+type EmojiItem = {
+    emoji: string;
+    name: string;
+    category: string;
+};
+
+const EMOJI_LIST: EmojiItem[] = [
+    { emoji: '😀', name: 'grinning face', category: 'Smileys' },
+    { emoji: '😂', name: 'laughing', category: 'Smileys' },
+    { emoji: '🥰', name: 'smiling with hearts', category: 'Smileys' },
+    { emoji: '😍', name: 'heart eyes', category: 'Smileys' },
+    { emoji: '😊', name: 'smiling face', category: 'Smileys' },
+    { emoji: '😎', name: 'cool face', category: 'Smileys' },
+    { emoji: '😭', name: 'crying', category: 'Smileys' },
+    { emoji: '🤔', name: 'thinking', category: 'Smileys' },
+    { emoji: '😡', name: 'angry', category: 'Smileys' },
+    { emoji: '🥳', name: 'party face', category: 'Smileys' },
+
+    { emoji: '🐶', name: 'dog', category: 'Animals' },
+    { emoji: '🐱', name: 'cat', category: 'Animals' },
+    { emoji: '🦁', name: 'lion', category: 'Animals' },
+    { emoji: '🐼', name: 'panda', category: 'Animals' },
+    { emoji: '🐸', name: 'frog', category: 'Animals' },
+
+    { emoji: '🍎', name: 'apple', category: 'Food' },
+    { emoji: '🍕', name: 'pizza', category: 'Food' },
+    { emoji: '🍔', name: 'burger', category: 'Food' },
+    { emoji: '🍟', name: 'fries', category: 'Food' },
+    { emoji: '🍰', name: 'cake', category: 'Food' },
+
+    { emoji: '❤️', name: 'red heart', category: 'Symbols' },
+    { emoji: '👍', name: 'thumbs up', category: 'Symbols' },
+    { emoji: '👏', name: 'clapping', category: 'Symbols' },
+    { emoji: '🔥', name: 'fire', category: 'Symbols' },
+    { emoji: '🎉', name: 'party popper', category: 'Symbols' },
+];
+
+const EMOJI_CATEGORIES = ['All', 'Smileys', 'Animals', 'Food', 'Symbols'];
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
+
+
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
@@ -34,6 +74,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+
+// Emoji picker state
+const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+const [emojiSearch, setEmojiSearch] = useState('');
+const [emojiCategory, setEmojiCategory] = useState('All');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -206,6 +251,42 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (others.length) sendFiles(others, 'Files');
 	};
 
+const insertEmoji = (emoji: string) => {
+    const textarea = messageInputRef.current;
+
+    if (!textarea) {
+        setNewMessage((previous) => previous + emoji);
+        setShowEmojiPicker(false);
+        return;
+    }
+
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+
+    const updatedMessage =
+        newMessage.slice(0, start) + emoji + newMessage.slice(end);
+
+    setNewMessage(updatedMessage);
+    setShowEmojiPicker(false);
+    setEmojiSearch('');
+
+    requestAnimationFrame(() => {
+        textarea.focus();
+        const cursorPosition = start + emoji.length;
+        textarea.setSelectionRange(cursorPosition, cursorPosition);
+    });
+};
+
+const filteredEmojis = EMOJI_LIST.filter((item) => {
+    const matchesCategory =
+        emojiCategory === 'All' || item.category === emojiCategory;
+
+    const matchesSearch =
+        item.name.toLowerCase().includes(emojiSearch.toLowerCase()) ||
+        item.emoji.includes(emojiSearch);
+
+    return matchesCategory && matchesSearch;
+});
 	const handleEnterSend = () => {
 		sendStagedFiles();
 		if (newMessage.trim()) {
@@ -398,7 +479,89 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					onPaste={handlePaste}
 					leading={
 						<>
+
+<div className="relative">
+    <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="Open emoji picker"
+        aria-expanded={showEmojiPicker}
+        title="Emoji"
+        onClick={() => setShowEmojiPicker((prev) => !prev)}
+        className={composerIconClass}
+    >
+        <Smile size={20} />
+    </Button>
+
+    {showEmojiPicker && (
+        <div className="absolute bottom-full left-0 z-50 mb-3 w-72 rounded-xl border border-gray-200 bg-white p-3 shadow-xl sm:w-80">
+            {/* Search */}
+            <div className="relative mb-3">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
+                <input
+                    type="text"
+                    value={emojiSearch}
+                    onChange={(e) => setEmojiSearch(e.target.value)}
+                    placeholder="Search emojis..."
+                    className="w-full rounded-lg border border-gray-200 py-2 pl-9 pr-9 text-sm outline-none focus:border-purple-500"
+                />
+                <button
+                    type="button"
+                    aria-label="Close emoji picker"
+                    onClick={() => setShowEmojiPicker(false)}
+                    className="absolute right-2 top-2 rounded p-1 text-gray-400 hover:text-gray-700"
+                >
+                    <X size={16} />
+                </button>
+            </div>
+
+            {/* Categories */}
+            <div className="mb-3 flex gap-1 overflow-x-auto pb-1">
+                {EMOJI_CATEGORIES.map((category) => (
+                    <button
+                        key={category}
+                        type="button"
+                        onClick={() => setEmojiCategory(category)}
+                        className={`shrink-0 rounded-lg px-2 py-1.5 text-xs font-medium ${
+                            emojiCategory === category
+                                ? 'bg-purple-100 text-purple-700'
+                                : 'bg-gray-50 text-gray-600 hover:bg-gray-100'
+                        }`}
+                    >
+                        {category}
+                    </button>
+                ))}
+            </div>
+
+            {/* Emoji Grid */}
+            <div className="grid max-h-48 grid-cols-7 gap-1 overflow-y-auto">
+                {filteredEmojis.length > 0 ? (
+                    filteredEmojis.map((item) => (
+                        <button
+                            key={item.emoji}
+                            type="button"
+                            title={item.name}
+                            aria-label={item.name}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => insertEmoji(item.emoji)}
+                            className="flex h-9 w-9 items-center justify-center rounded-lg text-xl hover:bg-purple-100"
+                        >
+                            {item.emoji}
+                        </button>
+                    ))
+                ) : (
+                    <p className="col-span-7 py-5 text-center text-sm text-gray-500">
+                        No emojis found
+                    </p>
+                )}
+            </div>
+        </div>
+    )}
+</div>
+
 							<DropdownMenu>
+
 								<DropdownMenuTrigger asChild>
 									<Button variant='ghost' size='icon' type='button' aria-label='Attach a file' title='Attach a file' className={composerIconClass}>
 										<MdAttachFile />
