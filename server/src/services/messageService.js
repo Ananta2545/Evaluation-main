@@ -33,28 +33,74 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 	return { message, dto };
 };
 
-/** Moves messages forward to `status` (never backwards) and tells their senders. Returns the ids that changed. */
-const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
-	const filter = {
-		chat: chatId,
-		sender: { $ne: receiverId },
-		status: { $in: Object.keys(STATUS_RANK).filter((s) => STATUS_RANK[s] < STATUS_RANK[status]) },
-	};
-	if (messageIds) filter._id = { $in: messageIds.filter((id) => mongoose.isValidObjectId(id)) };
+const RANK_NAMES = Object.keys(STATUS_RANK);
+const below = (status) => RANK_NAMES.filter((s) => STATUS_RANK[s] < STATUS_RANK[status]);
 
-	const rows = await Message.find(filter, { _id: 1, sender: 1 }).lean();
-	if (!rows.length) return [];
-	await Message.updateMany({ _id: { $in: rows.map((r) => r._id) } }, { $set: { status } });
-
-	const bySender = new Map();
-	for (const row of rows) {
-		const key = String(row.sender);
-		bySender.set(key, [...(bySender.get(key) || []), String(row._id)]);
-	}
-	for (const [senderId, ids] of bySender) {
-		emitToUser(senderId, 'messages_status', { chatId: String(chatId), messageIds: ids, status });
-	}
-	return rows.map((r) => String(r._id));
+// The status of a message for *everyone*: "read" only when every recipient has read it, "delivered" when every one has it.
+// Only people still in the chat count (someone who left can't hold the ticks back). Messages saved before groups existed
+// have no `recipients`: their recipient is the other person of the chat.
+const aggregateStatus = (message, chat) => {
+	const members = new Set(chat.participants.map(String));
+	const sender = String(message.sender);
+	const recipients = (message.recipients?.length ? message.recipients.map(String) : [...members].filter((m) => m !== sender)).filter((r) => members.has(r));
+	const read = new Set((message.readBy || []).map(String));
+	const delivered = new Set((message.deliveredTo || []).map(String));
+	if (recipients.every((r) => read.has(r))) return 'read';
+	if (recipients.every((r) => delivered.has(r) || read.has(r))) return 'delivered';
+	return 'sent';
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+// Saves a new status (never backwards) and tells each sender, one event per sender and status
+const applyStatus = async (chatId, changes) => {
+	const groups = new Map();
+	for (const { id, sender, status } of changes) {
+		const key = `${sender}:${status}`;
+		groups.set(key, { sender: String(sender), status, ids: [...(groups.get(key)?.ids || []), String(id)] });
+	}
+	for (const { sender, status, ids } of groups.values()) emitToUser(sender, 'messages_status', { chatId: String(chatId), messageIds: ids, status });
+};
+
+const raiseStatus = async (message, chat) => {
+	const next = aggregateStatus(message, chat);
+	if (STATUS_RANK[next] <= STATUS_RANK[message.status]) return null;
+	const { modifiedCount } = await Message.updateOne({ _id: message._id, status: { $in: below(next) } }, { $set: { status: next } });
+	return modifiedCount ? { id: message._id, sender: message.sender, status: next } : null;
+};
+
+/**
+ * `receiverId` has the messages (status "delivered") or has seen them ("read"). Their own tick is recorded per person, and a
+ * message moves forward (never back) only when *every* recipient has reached that step. The senders are told about every
+ * message that moved. Returns the ids that moved.
+ *  - `chat` is the chat document (its participants decide who still counts)
+ */
+const advanceStatus = async ({ chat, receiverId, messageIds, status }) => {
+	const filter = { chat: chat._id, type: 'text', sender: { $ne: receiverId }, status: { $ne: 'read' } };
+	filter[status === 'read' ? 'readBy' : 'deliveredTo'] = { $ne: receiverId };
+	if (messageIds) filter._id = { $in: messageIds.filter((id) => mongoose.isValidObjectId(id)) };
+
+	const candidates = await Message.find(filter, { sender: 1, recipients: 1 }).lean();
+	const changes = [];
+	for (const candidate of candidates) {
+		const recipients = candidate.recipients?.length ? candidate.recipients.map(String) : othersOf(chat, candidate.sender);
+		if (!recipients.includes(String(receiverId))) continue; // joined after this message was sent
+		// $addToSet returns the message with everyone's ticks so far: two people reading at once can't both think they are last
+		const updated = await Message.findOneAndUpdate(
+			{ _id: candidate._id },
+			{ $addToSet: status === 'read' ? { readBy: receiverId, deliveredTo: receiverId } : { deliveredTo: receiverId } },
+			{ new: true, projection: { sender: 1, recipients: 1, deliveredTo: 1, readBy: 1, status: 1 } }
+		).lean();
+		const change = updated && (await raiseStatus(updated, chat));
+		if (change) changes.push(change);
+	}
+	await applyStatus(chat._id, changes);
+	return changes.map((c) => String(c.id));
+};
+
+/** Someone left the chat: messages that were only waiting for them may now be delivered or read by everyone left */
+const refreshStatuses = async (chat) => {
+	const messages = await Message.find({ chat: chat._id, type: 'text', status: { $ne: 'read' } }, { sender: 1, recipients: 1, deliveredTo: 1, readBy: 1, status: 1 }).lean();
+	const changes = (await Promise.all(messages.map((m) => raiseStatus(m, chat)))).filter(Boolean);
+	await applyStatus(chat._id, changes);
+};
+
+module.exports = { createMessage, advanceStatus, refreshStatuses, isOnline };

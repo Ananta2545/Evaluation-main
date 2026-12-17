@@ -17,11 +17,14 @@ const listMessages = asyncHandler(async (req, res) => {
 	const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || DEFAULT_LIMIT, 1), MAX_LIMIT);
 
 	const filter = { chat: chat._id };
+	// In a group, a member only sees what was sent while they were in it (their own messages, and ones sent to them)
+	const visible = chat.isGroup ? [{ $or: [{ sender: req.user._id }, { recipients: req.user._id }] }] : [];
 	if (req.query.before) {
 		const cursor = await Message.findOne({ _id: req.query.before, chat: chat._id }, { createdAt: 1 }).lean();
 		if (!cursor) throw new HttpError(400, 'Unknown "before" message');
-		filter.$or = [{ createdAt: { $lt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $lt: cursor._id } }];
+		visible.push({ $or: [{ createdAt: { $lt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $lt: cursor._id } }] });
 	}
+	if (visible.length) filter.$and = visible;
 	const page = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
 	const hasMore = page.length > limit;
 	const messages = page.slice(0, limit).reverse().map(toMessageDto);
@@ -31,7 +34,7 @@ const listMessages = asyncHandler(async (req, res) => {
 // PUT /api/messages/read/:chatId: I opened the chat, so everything the other person sent is read
 const markChatRead = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.params.chatId, req.user._id);
-	const updated = await advanceStatus({ chatId: chat._id, receiverId: req.user._id, status: 'read' });
+	const updated = await advanceStatus({ chat, receiverId: req.user._id, status: 'read' });
 	res.json({ success: true, updated: updated.length });
 });
 

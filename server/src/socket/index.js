@@ -71,7 +71,7 @@ const setupSocket = (httpServer) => {
 			try {
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat || !Array.isArray(payload.messageIds) || !payload.messageIds.length) return;
-				await advanceStatus({ chatId: chat._id, receiverId: me, messageIds: payload.messageIds.slice(0, 500), status });
+				await advanceStatus({ chat, receiverId: me, messageIds: payload.messageIds.slice(0, 500), status });
 			} catch (err) {
 				console.error(`[socket] ${status} failed:`, err.message);
 			}
@@ -110,8 +110,8 @@ const setupSocket = (httpServer) => {
 				socket.emit('onlineUsers', partners.filter(isOnline));
 
 				// Messages that arrived while I was offline are now delivered
-				const chats = await Chat.find({ participants: me }, { _id: 1 }).lean();
-				for (const chat of chats) await advanceStatus({ chatId: chat._id, receiverId: me, status: 'delivered' });
+				const chats = await Chat.find({ participants: me }, { participants: 1 }).lean();
+				for (const chat of chats) await advanceStatus({ chat, receiverId: me, status: 'delivered' });
 			} catch (err) {
 				console.error('[socket] connect setup failed:', err.message);
 			}
