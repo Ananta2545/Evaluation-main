@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
-import { makeMessageId, mergeMessages } from '~/utils/messages';
+import type { Message, MessageStatus, ReactionEvent } from '~/types';
+import { countsOf, makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -108,6 +108,12 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
+	// Live reactions from either participant: replace that message's list with the server's truth.
+	useSocketEvent<ReactionEvent>('message_reaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions, reactionCounts: e.reactionCounts } : m)));
+	});
+
 	const emitText = useCallback(
 		(id: string, text: string) => {
 			if (!socket) return setStatus(id, 'failed');
@@ -191,5 +197,30 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	/**
+	 * Adds, changes or removes my reaction with an optimistic update.
+	 * Clicking my current emoji removes it, clicking another one switches to it.
+	 * A failure never leaves a fake reaction on screen: it toasts and reloads the server truth.
+	 */
+	const toggleReaction = useCallback(
+		async (messageId: string, emoji: string) => {
+			const current = messagesRef.current.find((m) => m._id === messageId);
+			if (!current || current.status === 'sending' || current.status === 'failed') return;
+			const mine = current.reactions?.find((r) => r.user === me)?.emoji ?? null;
+			const removing = mine === emoji;
+			const next = removing ? (current.reactions || []).filter((r) => r.user !== me) : [...(current.reactions || []).filter((r) => r.user !== me), { user: me, emoji }];
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: next, reactionCounts: countsOf(next) } : m)));
+			try {
+				const { data } = removing ? await api.delete(`/messages/${messageId}/reaction`) : await api.put(`/messages/${messageId}/reaction`, { emoji });
+				const serverMessage = data.message as Message;
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: serverMessage.reactions, reactionCounts: serverMessage.reactionCounts } : m)));
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not save your reaction'));
+				load().catch(() => {});
+			}
+		},
+		[me, load]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, toggleReaction };
 };

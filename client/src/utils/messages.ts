@@ -25,6 +25,18 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };
 
+/** The small built-in set the picker offers; must match the server's ALLOWED_REACTIONS. */
+export const REACTION_EMOJIS = ['❤️', '😂', '👍', '😮', '😢', '🙏'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export const countsOf = (reactions?: { emoji: string }[]) => {
+	const counts: Record<string, number> = {};
+	for (const r of reactions || []) counts[r.emoji] = (counts[r.emoji] || 0) + 1;
+	return counts;
+};
+
+export const myReactionOf = (reactions?: { user: string; emoji: string }[], me?: string) => reactions?.find((r) => r.user === me)?.emoji ?? null;
+
 /** A MongoDB-style id made in the browser, so a message has its final id before the server has seen it (see README: "message ids") */
 export const makeMessageId = () => {
 	const timestamp = Math.floor(Date.now() / 1000).toString(16).padStart(8, '0');

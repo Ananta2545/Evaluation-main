@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
+import { ReactionBar, ReactionPicker } from '~/components/MessageReactions';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
@@ -17,6 +18,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { myReactionOf } from '~/utils/messages';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +28,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, toggleReaction } = useConversation(chat._id);
+	const [pickerFor, setPickerFor] = useState<string | null>(null);
+	useEffect(() => setPickerFor(null), [chat._id]);
+	useEffect(() => {
+		if (!pickerFor) return;
+		const close = () => setPickerFor(null);
+		document.addEventListener('click', close);
+		return () => document.removeEventListener('click', close);
+	}, [pickerFor]);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -281,12 +291,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const reactable = msg.status !== 'sending' && msg.status !== 'failed';
+							const myReaction = myReactionOf(msg.reactions, user?._id);
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										onDoubleClick={() => reactable && setPickerFor((open) => (open === msg._id ? null : msg._id))}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -308,7 +321,37 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										<ReactionBar message={msg} me={user?._id ?? ''} onToggle={toggleReaction} />
+										{pickerFor === msg._id && reactable && (
+											<span onClick={(e) => e.stopPropagation()}>
+												<ReactionPicker
+													messageId={msg._id}
+													current={myReaction}
+													onSelect={(id, emoji) => {
+														toggleReaction(id, emoji);
+														setPickerFor(null);
+													}}
+													onClose={() => setPickerFor(null)}
+												/>
+											</span>
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{reactable && (
+												<button
+													type='button'
+													aria-label={myReaction ? `Change your reaction (currently ${myReaction})` : 'Add a reaction'}
+													title={myReaction ? `Your reaction: ${myReaction} — change it` : 'React to this message'}
+													onClick={(e) => {
+														e.stopPropagation();
+														setPickerFor((open) => (open === msg._id ? null : msg._id));
+													}}
+													className={`mr-1 rounded-full px-1 text-sm leading-none transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 ${
+														myReaction ? 'opacity-100' : 'opacity-70 hover:opacity-100'
+													}`}
+												>
+													<span aria-hidden>{myReaction ?? '🙂'}</span>
+												</button>
+											)}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
