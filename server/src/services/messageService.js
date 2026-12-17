@@ -7,6 +7,10 @@ const { otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
+// B2 reactions: the small built-in set the picker offers. Anything else is rejected with a 400.
+const ALLOWED_REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
+const isAllowedReaction = (emoji) => typeof emoji === 'string' && ALLOWED_REACTIONS.includes(emoji);
+
 /**
  * Saves a message and delivers it live.
  *  - `id`: the id the sender's app made up, so the sender, the database and the receiver all use the same one (and a retry
@@ -57,4 +61,72 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+const toReactionPayload = (message) => {
+	const dto = toMessageDto(message);
+	return { chatId: String(dto.chat), messageId: String(dto._id), reactions: dto.reactions, reactionCounts: dto.reactionCounts };
+};
+
+/**
+ * Sets (adds or changes) one person's reaction on a message.
+ * Single atomic document update, so two concurrent taps can't create two entries for the same person.
+ * Broadcasts `message_reaction` with the full reaction list to every participant (all of their apps).
+ */
+const notifyReaction = async ({ chat, chatId, payload }) => {
+	let participants = chat?.participants;
+	if (!participants) {
+		const found = await Chat.findById(chatId, { participants: 1 }).lean();
+		participants = found?.participants || [];
+	}
+	for (const p of participants) emitToUser(String(p?._id || p), 'message_reaction', payload);
+};
+
+const setReaction = async ({ message, chat, userId, emoji }) => {
+	const userObjectId = new mongoose.Types.ObjectId(String(userId));
+	await Message.updateOne({ _id: message._id }, [
+		{
+			$set: {
+				reactions: {
+					$let: {
+						vars: { current: { $ifNull: ['$reactions', []] } },
+						in: {
+							$cond: {
+								if: { $in: [userObjectId, '$$current.user'] },
+								then: {
+									$map: {
+										input: '$$current',
+										as: 'r',
+										in: {
+											$cond: {
+												if: { $eq: ['$$r.user', userObjectId] },
+												then: { user: '$$r.user', emoji },
+												else: '$$r',
+											},
+										},
+									},
+								},
+								else: { $concatArrays: ['$$current', [{ user: userObjectId, emoji }]] },
+							},
+						},
+					},
+				},
+			},
+		},
+	]);
+	const updated = await Message.findById(message._id).lean();
+	const dto = toMessageDto(updated);
+	const payload = toReactionPayload(updated);
+	await notifyReaction({ chat, chatId: updated.chat, payload });
+	return { dto, payload };
+};
+
+/** Removes one person's reaction (no-op when they had none). Broadcasts the updated list. */
+const removeReaction = async ({ message, chat, userId }) => {
+	await Message.updateOne({ _id: message._id }, { $pull: { reactions: { user: new mongoose.Types.ObjectId(String(userId)) } } });
+	const updated = await Message.findById(message._id).lean();
+	const dto = toMessageDto(updated);
+	const payload = toReactionPayload(updated);
+	await notifyReaction({ chat, chatId: updated.chat, payload });
+	return { dto, payload };
+};
+
+module.exports = { createMessage, advanceStatus, isOnline, setReaction, removeReaction, ALLOWED_REACTIONS, isAllowedReaction };
