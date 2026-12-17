@@ -12,21 +12,35 @@
 
 html, body, #root { height: 100%; }
 
-/* Reply jiggle: a short left-right pop on the bubble being replied to, so the
-   action is visible. Ends exactly where it started. */
-@keyframes reply-jiggle {
+/* Reply bounce: like a dropped ball, the first swing is biggest and each one
+   after it is smaller until the bubble settles exactly where it started. The
+   first swing goes against the drag: drag right, bounce left first, and the
+   other way round. */
+@keyframes reply-jiggle-left {
 	0% { transform: translateX(0) scale(1); }
-	20% { transform: translateX(-6px) scale(1.03); }
-	40% { transform: translateX(6px) scale(1.03); }
-	60% { transform: translateX(-4px) scale(1.02); }
-	80% { transform: translateX(4px) scale(1.01); }
+	18% { transform: translateX(-10px) scale(1.035); }
+	38% { transform: translateX(7px) scale(1.025); }
+	58% { transform: translateX(-4px) scale(1.018); }
+	76% { transform: translateX(2px) scale(1.01); }
 	100% { transform: translateX(0) scale(1); }
 }
-.reply-jiggle {
-	animation: reply-jiggle 400ms ease-in-out;
+@keyframes reply-jiggle-right {
+	0% { transform: translateX(0) scale(1); }
+	18% { transform: translateX(10px) scale(1.035); }
+	38% { transform: translateX(-7px) scale(1.025); }
+	58% { transform: translateX(4px) scale(1.018); }
+	76% { transform: translateX(-2px) scale(1.01); }
+	100% { transform: translateX(0) scale(1); }
+}
+.reply-jiggle-left {
+	animation: reply-jiggle-left 520ms ease-out;
+}
+.reply-jiggle-right {
+	animation: reply-jiggle-right 520ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
-	.reply-jiggle {
+	.reply-jiggle-left,
+	.reply-jiggle-right {
 		animation: none;
 	}
 }

@@ -50,8 +50,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [replyingTo, setReplyingTo] = useState<Message | null>(null);
 	const [highlightedId, setHighlightedId] = useState<string | null>(null);
 	const highlightTimer = useRef<ReturnType<typeof setTimeout>>();
-	// The bubble being replied to jiggles briefly, so the action is visible
-	const [jiggleId, setJiggleId] = useState<string | null>(null);
+	// The bubble being replied to bounces briefly, so the action is visible.
+	// direction is the first swing: -1 bounces left first, 1 bounces right first
+	const [jiggle, setJiggle] = useState<{ id: string; direction: -1 | 1 } | null>(null);
 	const jiggleTimer = useRef<ReturnType<typeof setTimeout>>();
 	useEffect(() => setReplyingTo(null), [chat._id]);
 	useEffect(
@@ -62,17 +63,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		[]
 	);
 
-	const startReply = (msg: Message, fromSwipe = false) => {
+	const startReply = (msg: Message, bounceDirection: -1 | 1, fromSwipe = false) => {
 		setReplyingTo(msg);
 		messageInputRef.current?.focus();
 		// Clear first, then re-add on the next frame, so re-clicking the same
-		// message replays the jiggle instead of leaving a finished class on it.
+		// message replays the bounce instead of leaving a finished class on it.
 		// After a swipe, wait for the 200ms spring-back to finish first: the
 		// animation's transform would otherwise override it and snap the bubble.
 		clearTimeout(jiggleTimer.current);
-		setJiggleId(null);
+		setJiggle(null);
 		jiggleTimer.current = setTimeout(
-			() => requestAnimationFrame(() => setJiggleId(msg._id)),
+			() => requestAnimationFrame(() => setJiggle({ id: msg._id, direction: bounceDirection })),
 			fromSwipe ? 200 : 0
 		);
 	};
@@ -119,7 +120,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			setSwipe(null);
 			// A real drag should not also land as a click on whatever is under the finger
 			suppressClickUntil.current = Date.now() + 350;
-			if (Math.abs(dx) >= SWIPE_REPLY_PX) startReply(msg, true);
+			// Bounce against the drag: dragged right, first swing left, and vice versa
+			if (Math.abs(dx) >= SWIPE_REPLY_PX) startReply(msg, dx > 0 ? -1 : 1, true);
 		},
 		onPointerCancel: () => {
 			gesture.current = null;
@@ -405,7 +407,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										type='button'
 										aria-label='Reply to this message'
 										title='Reply'
-										onClick={() => startReply(msg)}
+										onClick={() => startReply(msg, isUserMessage ? -1 : 1)}
 										className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full shadow-sm transition hover:text-purple-700 focus-visible:opacity-100 md:group-hover:opacity-100 ${isUserMessage ? 'order-first' : 'order-last'} ${
 											swipeArmed ? 'scale-110 bg-purple-600 text-white opacity-100' : swipeDx ? 'bg-white text-purple-700 opacity-100' : 'bg-white text-gray-500 md:opacity-0'
 										}`}
@@ -415,9 +417,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 									<div
 										id={`message-${msg._id}`}
 										{...swipeHandlers(msg)}
-										onAnimationEnd={(e) => e.target === e.currentTarget && jiggleId === msg._id && setJiggleId(null)}
+										onAnimationEnd={(e) => e.target === e.currentTarget && jiggle?.id === msg._id && setJiggle(null)}
 										style={{ transform: swipeDx ? `translateX(${swipeDx}px)` : undefined }}
-										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm [touch-action:pan-y] lg:max-w-2xl ${jiggleId === msg._id ? 'reply-jiggle' : ''} ${
+										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm [touch-action:pan-y] lg:max-w-2xl ${jiggle?.id === msg._id ? (jiggle.direction < 0 ? 'reply-jiggle-left' : 'reply-jiggle-right') : ''} ${
 											swipeDx ? 'cursor-grabbing select-none transition-shadow' : 'cursor-grab transition-[transform,box-shadow] duration-200 ease-out'
 										} ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'} ${
 											showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''
