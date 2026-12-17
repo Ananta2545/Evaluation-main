@@ -2,10 +2,11 @@ const { Server } = require('socket.io');
 const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
+const HttpError = require('../utils/httpError');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, editMessage } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -17,11 +18,13 @@ const partnerIdsOf = async (userId) => {
 /**
  * Socket events (client -> server)
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *   editMessage { messageId, content }      edit a text message within 15 minutes
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
+ *   messageEdited                             an edited message DTO (to both participants' apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
@@ -63,6 +66,18 @@ const setupSocket = (httpServer) => {
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
+			}
+		});
+
+		socket.on('editMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const message = await editMessage({ messageId: payload.messageId, userId: me, content: payload.content });
+				reply({ ok: true, message });
+			} catch (err) {
+				const error = err instanceof HttpError ? err.message : 'Could not edit the message';
+				if (!(err instanceof HttpError)) console.error('[socket] editMessage failed:', err.message);
+				reply({ ok: false, error });
 			}
 		});
 
