@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -17,6 +17,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { formatNewMessageCount, isNearBottom, summarizeNewMessages } from '~/utils/scrollToBottom';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -37,12 +38,68 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
+	// ---- Scroll-to-bottom button with new-message count (assignment A2) ----
+	// While the reader is scrolled up, incoming messages are counted instead of
+	// followed; the floating button shows that count and jumps back down.
+	// Reaching the bottom (by scrolling, by the button, or by sending a message
+	// of their own) resets the count, and own messages never raise it.
+	const [awayFromBottom, setAwayFromBottom] = useState(false);
+	const [newMessageCount, setNewMessageCount] = useState(0);
+	// Ids already on screen, so a tick update is never counted as a new message.
+	// Null until the first page has loaded: that page is history, not "new".
+	const seenMessageIds = useRef<Set<string> | null>(null);
+	// True while the button's smooth scroll is running, so the scroll events it
+	// fires do not immediately bring the button back.
+	const scrollingToBottom = useRef(false);
+	const scrollToBottomTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	useEffect(
+		() => () => {
+			if (scrollToBottomTimer.current) clearTimeout(scrollToBottomTimer.current);
+		},
+		[]
+	);
+
+	const scrollToLatest = () => {
+		const el = bottomRef.current;
+		if (!el) return;
+		stickToBottom.current = true;
+		scrollingToBottom.current = true;
+		setNewMessageCount(0);
+		setAwayFromBottom(false);
+		const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		el.scrollTo({ top: el.scrollHeight, behavior: reduceMotion ? 'auto' : 'smooth' });
+		// If the reader interrupts the smooth scroll, stop hiding the button and
+		// judge the position again from where they actually are.
+		if (scrollToBottomTimer.current) clearTimeout(scrollToBottomTimer.current);
+		scrollToBottomTimer.current = setTimeout(() => {
+			scrollingToBottom.current = false;
+			const current = bottomRef.current;
+			if (!current) return;
+			const near = isNearBottom(current);
+			stickToBottom.current = near;
+			setAwayFromBottom(!near);
+			if (near) setNewMessageCount(0);
+		}, 1000);
+	};
+
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
-		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
+		let arrived = { incoming: 0, own: false };
+		if (seenMessageIds.current === null) {
+			if (!loading) seenMessageIds.current = new Set(messages.map((m) => m._id));
+		} else {
+			arrived = summarizeNewMessages(seenMessageIds.current, messages, user?._id);
+			for (const m of messages) seenMessageIds.current.add(m._id);
+		}
+		if (stickToBottom.current || arrived.own) {
+			el.scrollTop = el.scrollHeight;
+			setNewMessageCount((count) => (count === 0 ? count : 0));
+			setAwayFromBottom((away) => (away ? false : away));
+		} else if (arrived.incoming > 0) {
+			setNewMessageCount((count) => count + arrived.incoming);
+		}
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
 
 	// ---- Voice notes ----
@@ -240,12 +297,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				</div>
 			</div>
 
+			{/* Relative wrapper so the scroll-to-bottom button can float over the messages, above the composer */}
+			<div className='relative flex min-h-0 flex-1 flex-col'>
 			<div
 				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
 				ref={bottomRef}
 				onScroll={(e) => {
-					const el = e.currentTarget;
-					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					const near = isNearBottom(e.currentTarget);
+					stickToBottom.current = near;
+					if (near) {
+						scrollingToBottom.current = false;
+						setAwayFromBottom(false);
+						setNewMessageCount(0);
+					} else if (!scrollingToBottom.current) {
+						setAwayFromBottom(true);
+					}
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -346,6 +412,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 						))}
 					</div>
 				)}
+			</div>
+
+			{/* Scroll-to-bottom button: shown while scrolled up, with the count of messages that arrived meanwhile */}
+			{awayFromBottom && !loading && (
+				<button
+					type='button'
+					onClick={scrollToLatest}
+					aria-label={newMessageCount > 0 ? `${newMessageCount} new ${newMessageCount === 1 ? 'message' : 'messages'}, scroll to latest` : 'Scroll to latest messages'}
+					title={newMessageCount > 0 ? `${newMessageCount} new ${newMessageCount === 1 ? 'message' : 'messages'}` : 'Scroll to latest messages'}
+					className='absolute bottom-4 right-4 z-10 flex h-11 w-11 items-center justify-center rounded-full border border-purple-100 bg-white text-[#641368] shadow-lg transition hover:bg-purple-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#641368] focus-visible:ring-offset-2'
+				>
+					<ChevronDown className='h-6 w-6' aria-hidden />
+					{newMessageCount > 0 && (
+						<span aria-hidden className='absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#641368] px-1 text-[11px] font-semibold leading-none text-white'>
+							{formatNewMessageCount(newMessageCount)}
+						</span>
+					)}
+					<span role='status' className='sr-only'>
+						{newMessageCount > 0 ? `${newMessageCount} new ${newMessageCount === 1 ? 'message' : 'messages'}` : ''}
+					</span>
+				</button>
+			)}
 			</div>
 
 			{/* Typing indicator bar, just above the input */}
