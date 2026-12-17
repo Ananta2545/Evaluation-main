@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Pencil } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -19,6 +19,7 @@ import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
@@ -26,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, editMessage, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,8 +35,23 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [editingId, setEditingId] = useState<string | null>(null);
+	const [editingText, setEditingText] = useState('');
+	const [savingEdit, setSavingEdit] = useState(false);
+	const [now, setNow] = useState(() => Date.now());
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+
+	useEffect(() => {
+		setEditingId(null);
+		setEditingText('');
+		setSavingEdit(false);
+	}, [chat._id]);
+
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 30_000);
+		return () => clearInterval(timer);
+	}, []);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -215,6 +231,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		}
 	};
 
+	const startEditing = (id: string, content: string) => {
+		setEditingId(id);
+		setEditingText(content);
+	};
+
+	const cancelEditing = () => {
+		if (savingEdit) return;
+		setEditingId(null);
+		setEditingText('');
+	};
+
+	const submitEdit = async (id: string, originalContent: string) => {
+		const trimmed = editingText.trim();
+		if (!trimmed || savingEdit) return;
+		if (trimmed === originalContent.trim()) {
+			cancelEditing();
+			return;
+		}
+		setSavingEdit(true);
+		const ok = await editMessage(id, trimmed);
+		setSavingEdit(false);
+		if (ok) {
+			setEditingId(null);
+			setEditingText('');
+		}
+	};
+
 	return (
 		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
 			{/* Header */}
@@ -281,8 +324,26 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const isEditing = editingId === msg._id;
+							const canEdit =
+								isUserMessage &&
+								!!msg.content?.trim() &&
+								msg.status !== 'sending' &&
+								msg.status !== 'failed' &&
+								now - new Date(msg.createdAt).getTime() <= EDIT_WINDOW_MS;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`group flex items-center gap-1.5 ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									{canEdit && !isEditing && (
+										<button
+											type='button'
+											aria-label='Edit message'
+											title='Edit message'
+											onClick={() => startEditing(msg._id, msg.content)}
+											className='rounded-full p-1.5 text-gray-400 opacity-70 transition hover:bg-purple-50 hover:text-[#641368] focus:opacity-100 md:opacity-0 md:group-hover:opacity-100'
+										>
+											<Pencil className='h-3.5 w-3.5' />
+										</button>
+									)}
 									<div
 										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
@@ -307,8 +368,50 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											</div>
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{isEditing ? (
+											<div className='min-w-[200px] sm:min-w-[260px]'>
+												<textarea
+													autoFocus
+													rows={2}
+													maxLength={4000}
+													value={editingText}
+													disabled={savingEdit}
+													onChange={(e) => setEditingText(e.target.value)}
+													onKeyDown={(e) => {
+														if (e.key === 'Enter' && !e.shiftKey) {
+															e.preventDefault();
+															submitEdit(msg._id, msg.content);
+														} else if (e.key === 'Escape') {
+															e.preventDefault();
+															cancelEditing();
+														}
+													}}
+													className='w-full resize-none rounded-lg border border-purple-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 outline-none focus:border-[#641368] focus:ring-1 focus:ring-[#641368]'
+												/>
+												<div className='mt-1.5 flex items-center justify-end gap-2'>
+													<button
+														type='button'
+														disabled={savingEdit}
+														onClick={cancelEditing}
+														className='rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-black/5 disabled:opacity-50'
+													>
+														Cancel
+													</button>
+													<button
+														type='button'
+														disabled={savingEdit || !editingText.trim()}
+														onClick={() => submitEdit(msg._id, msg.content)}
+														className='rounded-md bg-[#641368] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#7a1a7e] disabled:opacity-50'
+													>
+														{savingEdit ? 'Saving…' : 'Save'}
+													</button>
+												</div>
+											</div>
+										) : (
+											msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{(msg.isEdited || msg.editedAt) && <span className='italic'>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
