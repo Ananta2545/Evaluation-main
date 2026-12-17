@@ -6,6 +6,7 @@ const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { setReaction } = require('../services/reactionService');
 
 const MAX_LENGTH = 4000;
 
@@ -20,10 +21,12 @@ const partnerIdsOf = async (userId) => {
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
+ *   reactToMessage { chatId, messageId, emoji }  set/change my reaction (emoji null removes it)
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
+ *   messageReaction { chatId, messageId, reactions }  a reaction changed (to both people's apps)
  *   isOnline { userId, online }, onlineUsers [ids]
  */
 const setupSocket = (httpServer) => {
@@ -86,6 +89,16 @@ const setupSocket = (httpServer) => {
 				/* typing is best effort */
 			}
 		};
+		socket.on('reactToMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				await setReaction({ chatId: payload.chatId, messageId: payload.messageId, userId: me, emoji: payload.emoji ?? null });
+				reply({ ok: true });
+			} catch (err) {
+				reply({ ok: false, error: err.message || 'Could not react' });
+			}
+		});
+
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
 
