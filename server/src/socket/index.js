@@ -3,7 +3,7 @@ const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
-const { findChatFor, otherParticipant } = require('../utils/chatAccess');
+const { isId, findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 const { createAbuseGuard, refuse } = require('../services/abuseGuard');
@@ -61,10 +61,14 @@ const setupSocket = (httpServer, { limits } = {}) => {
 				// First, before anything costs a database query: a flood is refused almost for free
 				const limited = guard.takeMessage(me);
 				if (limited) return reply(limited);
-				const { chatId, message, _id: id } = payload ?? {};
+				const { chatId, message, _id } = payload ?? {};
+				// Only an id made the way the app makes them counts as "the same message sent again"
+				const id = isId(_id) ? _id : undefined;
 				const content = typeof message === 'string' ? message.trim() : '';
 				if (!content) return reply(refuse('EMPTY', 'Message is empty'));
 				if (content.length > MAX_LENGTH) return reply(refuse('TOO_LONG', `Message is too long (max ${MAX_LENGTH} characters)`));
+				const spam = guard.checkDuplicate(me, { id, content });
+				if (spam) return reply(spam);
 				const chat = await findChatFor(chatId, me);
 				if (!chat) return reply(refuse('NOT_FOUND', 'Chat not found'));
 				// The receiver comes from the chat, never from the client
