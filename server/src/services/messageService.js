@@ -1,11 +1,26 @@
 const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
-const { toMessageDto } = require('../utils/messageDto');
+const HttpError = require('../utils/httpError');
+const { toMessageDto, toReactionDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { isId, otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
+const MAX_EMOJI_LENGTH = 32;
+const EMOJI_CHAR_RE = /^(?:[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D\p{Emoji_Modifier}\u{1F1E6}-\u{1F1FF}])+$/u;
+const HAS_EMOJI_RE = /[\p{Extended_Pictographic}\p{Emoji_Presentation}]/u;
+
+const normalizeEmoji = (raw) => {
+	if (raw === null || raw === undefined || raw === '') return null;
+	if (typeof raw !== 'string') throw new HttpError(400, 'Invalid reaction emoji');
+	const emoji = raw.trim();
+	if (!emoji) return null;
+	if (emoji.length > MAX_EMOJI_LENGTH || !EMOJI_CHAR_RE.test(emoji) || !HAS_EMOJI_RE.test(emoji)) {
+		throw new HttpError(400, 'Invalid reaction emoji');
+	}
+	return emoji;
+};
 
 /**
  * Saves a message and delivers it live.
@@ -57,4 +72,31 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Adds, changes, or removes a user's reaction on a message (one reaction per person per message).
+ * Passing the same emoji again toggles it off; passing null/empty removes it.
+ */
+const reactToMessage = async ({ chat, messageId, userId, emoji }) => {
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const nextEmoji = normalizeEmoji(emoji);
+
+	const message = await Message.findOne({ _id: messageId, chat: chat._id });
+	if (!message) throw new HttpError(404, 'Message not found');
+
+	const actor = String(userId);
+	const existing = (message.reactions || []).find((r) => String(r.user) === actor);
+	const nextReactions = (message.reactions || []).filter((r) => String(r.user) !== actor);
+	if (nextEmoji && existing?.emoji !== nextEmoji) {
+		nextReactions.push({ user: userId, emoji: nextEmoji });
+	}
+
+	message.reactions = nextReactions;
+	await message.save();
+
+	const reactions = (message.reactions || []).map(toReactionDto);
+	const payload = { chatId: String(chat._id), messageId: String(message._id), reactions };
+	for (const participantId of chat.participants) emitToUser(participantId, 'messageReaction', payload);
+	return { message, dto: toMessageDto(message), reactions };
+};
+
+module.exports = { createMessage, advanceStatus, reactToMessage, isOnline };

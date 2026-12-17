@@ -1,4 +1,4 @@
-import type { Message } from '~/types';
+import type { Message, Reaction } from '~/types';
 
 const statusRank: Record<string, number> = { failed: 0, sending: 1, sent: 2, delivered: 3, read: 4 };
 const rankOf = (status?: string) => statusRank[status || 'sent'] ?? 2;
@@ -33,3 +33,34 @@ export const makeMessageId = () => {
 };
 
 export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');
+
+export interface GroupedReaction {
+	emoji: string;
+	count: number;
+	reactedByMe: boolean;
+}
+
+/** Optimistically apply the same toggle/replace/remove rules the server enforces (one reaction per user). */
+export const applyReactionLocally = (reactions: Reaction[] | undefined, userId: string, emoji: string | null): Reaction[] => {
+	const current = reactions || [];
+	const existing = current.find((r) => r.user === userId);
+	const next = current.filter((r) => r.user !== userId);
+	if (emoji && existing?.emoji !== emoji) next.push({ user: userId, emoji });
+	return next;
+};
+
+/** Aggregate individual user reactions into per-emoji counts while preserving first-seen order. */
+export const groupReactions = (reactions: Reaction[] | undefined, me: string): GroupedReaction[] => {
+	if (!reactions?.length) return [];
+	const byEmoji = new Map<string, GroupedReaction>();
+	for (const r of reactions) {
+		const entry = byEmoji.get(r.emoji);
+		if (entry) {
+			entry.count += 1;
+			if (r.user === me) entry.reactedByMe = true;
+		} else {
+			byEmoji.set(r.emoji, { emoji: r.emoji, count: 1, reactedByMe: r.user === me });
+		}
+	}
+	return [...byEmoji.values()];
+};
