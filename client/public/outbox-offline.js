@@ -4,7 +4,7 @@ self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim(
 self.addEventListener('fetch', (event) => {
 	const { request } = event;
 	if (request.mode !== 'navigate' || !/^\/chats(?:\/|$)/.test(new URL(request.url).pathname)) return;
-	event.respondWith(fetch(request).catch(() => new Response(`<!doctype html>
+	event.respondWith((self.navigator.onLine ? fetch(request, { cache: 'no-store' }) : Promise.reject()).catch(() => new Response(`<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Offline · Vedaz Chat</title>
 <body style="font:16px system-ui;max-width:30rem;margin:15vh auto;padding:1rem;color:#641368">
