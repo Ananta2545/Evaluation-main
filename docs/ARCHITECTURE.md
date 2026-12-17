@@ -95,3 +95,13 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+
+## C2 offline text outbox
+
+The browser commits outgoing texts to IndexedDB before clearing the draft. Each account drains its own queue in sequence order, including when a different chat is open. Web Locks serialize cooperating tabs where available. Without locks each tab can retry the same head, so the database still enforces uniqueness.
+
+The existing newMessage acknowledgement may include retryable: false for invalid input, missing access or an ID conflict. Failed rows remain visible for manual retry and do not block later texts. Timeouts retry with the original ID and a capped delay. A matching messageSent also confirms persistence. Replays echo the stored message to the sender without incrementing the recipient's unread badge.
+
+The queue lives in browser storage until confirmed or cleared. Sign out pauses processing. Shared-device users should be aware that local records are unencrypted. Uploads and voice notes still require a connection. An offline navigation fallback reopens the app when the network returns after the service worker has taken control. It does not provide offline history or background sending with all tabs closed.
+
+To verify, keep Ben in the inbox, disconnect Asha, send three numbered texts and wait over 10 seconds. Check the clock icons, switch chats and return. Reload offline, restore the network, and verify three messages in order, three unread and no duplicates after reload. Open Ben's chat to check read ticks. Repeat with two Asha tabs, and check an account switch never displays the other user's pending text.
