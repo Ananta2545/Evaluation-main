@@ -1,5 +1,5 @@
 // The shape of a message on the wire (REST and sockets use the same one)
-const toMessageDto = (m) => {
+const toMessageDto = (m, reactions = []) => {
 	const o = typeof m.toObject === 'function' ? m.toObject() : m;
 	return {
 		_id: String(o._id),
@@ -9,6 +9,7 @@ const toMessageDto = (m) => {
 		attachments: o.attachments || [],
 		type: o.type || 'text',
 		status: o.status,
+		reactions: Array.isArray(o.reactions) ? o.reactions : reactions,
 		createdAt: o.createdAt,
 	};
 };

@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
+import { FullEmojiPickerPopover, ReactionList, ReactionPicker } from '~/components/MessageReactions';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
@@ -17,8 +18,11 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { getUserReaction } from '~/utils/reactions';
 
 const MAX_STAGED = 5;
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_MOVE_PX = 10;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
@@ -26,9 +30,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, toggleReaction, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const [pickerState, setPickerState] = useState<{
+		messageId: string;
+		mode: 'hover' | 'pinned';
+		placement: 'top' | 'bottom';
+		fullOpen: boolean;
+		isOwnMessage: boolean;
+	} | null>(null);
+	const pickerWrapperRef = useRef<HTMLDivElement>(null);
+	const fullPickerRef = useRef<HTMLDivElement>(null);
+	const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+	const lastTouchAtRef = useRef(0);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -163,6 +179,90 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	// Stop the microphone if the page closes mid-recording
 	useEffect(() => () => releaseMicrophone(), []);
 
+	// ---- Message reactions: desktop hover, mobile long-press, and click-outside dismissal ----
+	const clearLongPress = () => {
+		if (longPressTimerRef.current) {
+			clearTimeout(longPressTimerRef.current);
+			longPressTimerRef.current = null;
+		}
+		touchStartRef.current = null;
+	};
+
+	const computePickerPlacement = (el: HTMLElement | null): 'top' | 'bottom' => {
+		if (!el) return 'top';
+		const containerTop = bottomRef.current?.getBoundingClientRect().top ?? 0;
+		return el.getBoundingClientRect().top - containerTop < 56 ? 'bottom' : 'top';
+	};
+
+	const openHoverPicker = (messageId: string, canReact: boolean, isOwnMessage: boolean, el: HTMLElement) => {
+		if (!canReact || Date.now() - lastTouchAtRef.current < 600) return;
+		const placement = computePickerPlacement(el);
+		setPickerState((prev) =>
+			prev?.mode === 'pinned' && (prev.messageId !== messageId || prev.fullOpen)
+				? prev
+				: { messageId, mode: 'hover', placement, fullOpen: false, isOwnMessage }
+		);
+	};
+
+	const closeHoverPicker = (messageId: string) => {
+		setPickerState((prev) => (prev?.messageId === messageId && prev.mode === 'hover' ? null : prev));
+	};
+
+	const handleTouchStart = (messageId: string, canReact: boolean, isOwnMessage: boolean, e: React.TouchEvent<HTMLDivElement>) => {
+		lastTouchAtRef.current = Date.now();
+		if (!canReact || e.touches.length !== 1) return;
+		const touch = e.touches[0];
+		touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+		const targetEl = e.currentTarget;
+		clearLongPress();
+		longPressTimerRef.current = setTimeout(() => {
+			setPickerState({ messageId, mode: 'pinned', placement: computePickerPlacement(targetEl), fullOpen: false, isOwnMessage });
+			longPressTimerRef.current = null;
+			try {
+				navigator.vibrate?.(10);
+			} catch {
+				/* ignore if vibration is blocked */
+			}
+		}, LONG_PRESS_MS);
+	};
+
+	const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+		if (!touchStartRef.current || !longPressTimerRef.current) return;
+		const touch = e.touches[0];
+		if (!touch) return;
+		if (Math.abs(touch.clientX - touchStartRef.current.x) > LONG_PRESS_MOVE_PX || Math.abs(touch.clientY - touchStartRef.current.y) > LONG_PRESS_MOVE_PX) {
+			clearLongPress();
+		}
+	};
+
+	const handleTouchEnd = () => {
+		lastTouchAtRef.current = Date.now();
+		clearLongPress();
+	};
+
+	useEffect(() => () => clearLongPress(), [chat._id]);
+
+	useEffect(() => {
+		if (!pickerState) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const target = e.target as Node;
+			const insideMessage = pickerWrapperRef.current?.contains(target);
+			const insideFullPicker = fullPickerRef.current?.contains(target);
+			if (!insideMessage && !insideFullPicker) {
+				setPickerState(null);
+			}
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') setPickerState(null);
+		};
+		document.addEventListener('pointerdown', onPointerDown);
+		document.addEventListener('keydown', onKeyDown);
+		return () => {
+			document.removeEventListener('pointerdown', onPointerDown);
+			document.removeEventListener('keydown', onKeyDown);
+		};
+	}, [pickerState]);
+
 	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
 
@@ -246,6 +346,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+					clearLongPress();
+					if (pickerState?.mode === 'pinned' && !(pickerState.fullOpen && window.innerWidth < 640)) {
+						setPickerState(null);
+					}
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
@@ -281,49 +385,83 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const canReact = msg.status !== 'sending' && msg.status !== 'failed';
+							const isPickerOpen = canReact && pickerState?.messageId === msg._id;
+							const selectedEmoji = getUserReaction(msg.reactions, user?._id ?? '');
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										ref={isPickerOpen ? pickerWrapperRef : undefined}
+										onMouseEnter={(e) => openHoverPicker(msg._id, canReact, isUserMessage, e.currentTarget)}
+										onMouseLeave={() => closeHoverPicker(msg._id)}
+										onTouchStart={(e) => handleTouchStart(msg._id, canReact, isUserMessage, e)}
+										onTouchMove={handleTouchMove}
+										onTouchEnd={handleTouchEnd}
+										onTouchCancel={clearLongPress}
+										className={`relative flex max-w-[85%] flex-col lg:max-w-2xl ${isUserMessage ? 'items-end' : 'items-start'}`}
 									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
-										{showTail &&
-											(isUserMessage ? (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
-													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
-												</svg>
-											) : (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
-													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
-													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
-												</svg>
+										{isPickerOpen && pickerState && !pickerState.fullOpen && (
+											<ReactionPicker
+												selectedEmoji={selectedEmoji}
+												isOwnMessage={isUserMessage}
+												placement={pickerState.placement}
+												onSelect={(emoji) => {
+													toggleReaction(msg._id, emoji);
+													setPickerState(null);
+												}}
+												onOpenFullPicker={() =>
+													setPickerState((prev) => (prev ? { ...prev, mode: 'pinned', fullOpen: true } : null))
+												}
+											/>
+										)}
+										<div
+											className={`relative w-fit max-w-full rounded-xl border px-4 py-3 shadow-sm ${
+												isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+											} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										>
+											{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
+											{showTail &&
+												(isUserMessage ? (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
+														<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
+													</svg>
+												) : (
+													<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
+														<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
+														{/* the bubble's grey border, continued around the tail */}
+														<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
+													</svg>
+												))}
+											{msg.attachments?.map((attachment, index) => (
+												<div className='mb-2 max-w-[100%]' key={index}>
+													<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+												</div>
 											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
-											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
-										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
-												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'failed' && (
-														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
-															Not sent, tap to retry
-														</button>
-													)}
-													{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
-													{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
-												</span>
-											)}
-										</p>
+											{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
+											{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+											<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+												<span>{formatClock(msg.createdAt)}</span>
+												{isUserMessage && (
+													<span>
+														{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'failed' && (
+															<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
+																Not sent, tap to retry
+															</button>
+														)}
+														{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
+														{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
+														{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
+													</span>
+												)}
+											</p>
+										</div>
+										<ReactionList
+											reactions={msg.reactions}
+											currentUserId={user?._id ?? ''}
+											isOwnMessage={isUserMessage}
+											onToggle={(emoji) => toggleReaction(msg._id, emoji)}
+										/>
 									</div>
 								</div>
 							);
@@ -452,6 +590,20 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			{/* Complete Unicode emoji picker popover */}
+			{pickerState?.fullOpen && (
+				<FullEmojiPickerPopover
+					anchorEl={pickerWrapperRef.current}
+					isOwnMessage={pickerState.isOwnMessage}
+					pickerRef={fullPickerRef}
+					onSelect={(emoji) => {
+						toggleReaction(pickerState.messageId, emoji);
+						setPickerState(null);
+					}}
+					onClose={() => setPickerState(null)}
+				/>
+			)}
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>

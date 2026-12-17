@@ -5,6 +5,7 @@ const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { getReactionsForMessages } = require('../services/reactionService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -24,7 +25,9 @@ const listMessages = asyncHandler(async (req, res) => {
 	}
 	const page = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
 	const hasMore = page.length > limit;
-	const messages = page.slice(0, limit).reverse().map(toMessageDto);
+	const slice = page.slice(0, limit).reverse();
+	const reactionsByMessage = await getReactionsForMessages(slice.map((m) => m._id));
+	const messages = slice.map((m) => toMessageDto(m, reactionsByMessage.get(String(m._id)) || []));
 	res.json({ success: true, messages, hasMore });
 });
 

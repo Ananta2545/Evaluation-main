@@ -6,6 +6,7 @@ const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { setReaction, removeReaction } = require('../services/reactionService');
 
 const MAX_LENGTH = 4000;
 
@@ -19,10 +20,13 @@ const partnerIdsOf = async (userId) => {
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
+ *   react_message { messageId, emoji }        add or update reaction
+ *   remove_reaction { messageId }             remove my reaction
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
+ *   message_reaction { chatId, messageId, reactions, seq }   reactions changed (to both participants' apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
@@ -88,6 +92,26 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
+
+		socket.on('react_message', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const result = await setReaction({ messageId: payload.messageId, userId: me, emoji: payload.emoji });
+				reply({ ok: true, ...result });
+			} catch (err) {
+				reply({ ok: false, error: err.statusCode ? err.message : 'Could not save reaction' });
+			}
+		});
+
+		socket.on('remove_reaction', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const result = await removeReaction({ messageId: payload.messageId, userId: me });
+				reply({ ok: true, ...result });
+			} catch (err) {
+				reply({ ok: false, error: err.statusCode ? err.message : 'Could not remove reaction' });
+			}
+		});
 
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open

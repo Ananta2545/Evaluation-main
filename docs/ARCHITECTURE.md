@@ -23,6 +23,7 @@
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
 | Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| MessageReaction | message_id, user_id, emoji (any valid Unicode emoji grapheme), created_at, updated_at (unique `(message_id, user_id)`) |
 
 ## Sending a message
 
@@ -55,6 +56,8 @@ Client → server
 | `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
+| `react_message` | `{ messageId, emoji }` + ack `{ ok, reactions?, error? }` | |
+| `remove_reaction` | `{ messageId }` + ack `{ ok, reactions?, error? }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
 
 Server → client
@@ -64,6 +67,7 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
+| `message_reaction` | `{ chatId, messageId, reactions, seq }` | both participants' apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
@@ -80,6 +84,9 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `GET /messages/:messageId/reactions` | aggregated reactions and `userReaction` for one message |
+| `POST /messages/:messageId/reactions` / `PUT /messages/:messageId/reactions` | `{ emoji }` — add or update the caller's reaction |
+| `DELETE /messages/:messageId/reactions` | remove the caller's reaction |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
 

@@ -6,6 +6,7 @@ const auth = require('../controllers/auth.controller');
 const users = require('../controllers/user.controller');
 const chats = require('../controllers/chat.controller');
 const messages = require('../controllers/message.controller');
+const reactions = require('../controllers/reaction.controller');
 
 const router = express.Router();
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 50, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many attempts, try again later' } });
@@ -25,5 +26,10 @@ router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);
+
+router.get('/messages/:messageId/reactions', isLoggedIn, reactions.getReactions);
+router.post('/messages/:messageId/reactions', isLoggedIn, reactions.upsertReaction);
+router.put('/messages/:messageId/reactions', isLoggedIn, reactions.upsertReaction);
+router.delete('/messages/:messageId/reactions', isLoggedIn, reactions.deleteReaction);
 
 module.exports = router;
