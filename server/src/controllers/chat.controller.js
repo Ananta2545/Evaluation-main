@@ -7,8 +7,14 @@ const HttpError = require('../utils/httpError');
 const { isId, requireChatFor, otherParticipant } = require('../utils/chatAccess');
 const { isOnline } = require('../socket/realtime');
 const { DELETED_PREVIEW } = require('../utils/messageDto');
+const { emitToUser } = require('../socket/realtime');
 
 const partnerFields = 'name avatarUrl about lastSeenAt';
+
+const settingsFor = (chat, viewerId) => {
+	const settings = chat.settings?.get?.(String(viewerId)) || chat.settings?.[String(viewerId)] || {};
+	return { pinned: !!settings.pinned, muted: !!settings.muted, archived: !!settings.archived };
+};
 
 const withPartner = (chat, viewerId, extra = {}) => {
 	const partner = chat.participants.find((p) => String(p._id) !== String(viewerId));
@@ -17,6 +23,7 @@ const withPartner = (chat, viewerId, extra = {}) => {
 		partner: partner ? { ...partner.toJSON(), online: isOnline(partner._id) } : null,
 		lastActivityAt: chat.lastActivityAt,
 		createdAt: chat.createdAt,
+		settings: settingsFor(chat, viewerId),
 		...extra,
 	};
 };
@@ -112,4 +119,21 @@ const getChat = asyncHandler(async (req, res) => {
 	res.json({ success: true, chat: withPartner(chat, req.user._id) });
 });
 
-module.exports = { accessChat, listChats, getChat, otherParticipant };
+// PATCH /api/chats/:chatId/settings: update only the authenticated participant's preferences.
+const updateChatSettings = asyncHandler(async (req, res) => {
+	const allowed = ['pinned', 'muted', 'archived'];
+	const entries = Object.entries(req.body || {});
+	if (!entries.length || entries.some(([key, value]) => !allowed.includes(key) || typeof value !== 'boolean'))
+		throw new HttpError(400, 'Provide one or more boolean chat settings');
+
+	const chat = await requireChatFor(req.params.chatId, req.user._id);
+	const userKey = String(req.user._id);
+	const updates = Object.fromEntries(entries.map(([key, value]) => [`settings.${userKey}.${key}`, value]));
+	await Chat.updateOne({ _id: chat._id, participants: req.user._id }, { $set: updates });
+	const updated = await Chat.findById(chat._id).select('settings');
+	const settings = settingsFor(updated, req.user._id);
+	emitToUser(req.user._id, 'chatSettingsUpdated', { chatId: String(chat._id), settings });
+	res.json({ success: true, chatId: String(chat._id), settings });
+});
+
+module.exports = { accessChat, listChats, getChat, updateChatSettings, otherParticipant };

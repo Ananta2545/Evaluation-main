@@ -71,4 +71,11 @@ export interface ChatSummary {
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
+	settings?: ChatSettings;
+}
+
+export interface ChatSettings {
+	pinned: boolean;
+	muted: boolean;
+	archived: boolean;
 }

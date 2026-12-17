@@ -68,6 +68,8 @@ sender app                              server                                  
 
 **Browser notifications (C3):** `ChatsPage` asks permission only after the user chooses Enable in an in-app prompt; a dismissed choice is remembered. With permission granted, a new message triggers a browser notification only while the tab is hidden and its chat is not the current route. Clicking the notification focuses the window and navigates to `/chats/:chatId`. The document title prefixes the total unread-message count, for example `(3) Vedaz Chat`; opening a chat clears its unread badge through the existing inbox behavior.
 
+**Per-user chat settings (C4):** each chat stores a `settings` map keyed by participant user id, with independent `pinned`, `muted`, and `archived` booleans. `PATCH /chats/:chatId/settings` updates only the authenticated participant's supplied boolean fields after membership validation. The server emits `chatSettingsUpdated` to that user's room, syncing their devices. The client sorts pinned chats first, filters archived chats into an Archived tab, excludes muted chats from browser notifications and unread title counts, and preserves these settings on reload.
+
 ## Socket events
 
 Client → server
@@ -90,6 +92,7 @@ Server → client
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `messageEdited` | message DTO (with `editedAt`) | both people in the chat |
 | `messageDeleted` | `{ chatId, messageId, mode, preview, message? }` | only the deleter for "me"; both people for "everyone" |
+| `chatSettingsUpdated` | `{ chatId, settings: { pinned, muted, archived } }` | the caller's user room, including their other devices |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
@@ -103,6 +106,7 @@ Server → client
 | `GET /chats` | my chats with `lastMessage` and `unreadCount` |
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |
+| `PATCH /chats/:chatId/settings { pinned?, muted?, archived? }` | update caller-only chat settings; syncs to caller's devices |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `GET /messages/:chatId/search?q&before&limit` | matching messages, newest first, with `total` / `hasMore`; `before` = last match id |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |

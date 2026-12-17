@@ -12,6 +12,7 @@ import { useChatInbox } from '~/hooks/useChatInbox';
 import { api } from '~/lib/api';
 import type { ChatSummary, Message, User } from '~/types';
 import { Button } from '~/components/ui/button';
+import { toast } from 'sonner';
 
 const TYPING_TIMEOUT_MS = 6000;
 
@@ -20,7 +21,7 @@ export const ChatsPage = () => {
 	const { chatId } = useParams();
 	const navigate = useNavigate();
 	const { user, setUser } = useAuth();
-	const { chats, loading } = useChatInbox(chatId);
+	const { chats, loading, updateSettings } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
 	const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
@@ -35,7 +36,9 @@ export const ChatsPage = () => {
 	useSocketEvent<{ chat: string }>('newMessageReceived', ({ chat: id }) => setTyping((prev) => ({ ...prev, [id]: false })));
 	useSocketEvent<Message>('newMessageReceived', (message) => {
 		if (document.visibilityState !== 'hidden' || message.chat === chatId || notificationPermission !== 'granted') return;
-		const sender = chats.find((item: ChatSummary) => item._id === message.chat)?.partner?.name || 'New message';
+		const chat = chats.find((item: ChatSummary) => item._id === message.chat);
+		if (!chat || chat.settings?.muted) return;
+		const sender = chat?.partner?.name || 'New message';
 		const body = message.content?.trim() || (message.attachments?.length ? 'Sent an attachment' : 'Sent a message');
 		if (typeof Notification === 'undefined') return;
 		let notification: Notification;
@@ -70,7 +73,7 @@ export const ChatsPage = () => {
 	const chat = fromList || fetched;
 
 	useEffect(() => {
-		const unread = chats.reduce((total: number, item: ChatSummary) => total + (item.unreadCount || 0), 0);
+		const unread = chats.reduce((total: number, item: ChatSummary) => total + (item.settings?.muted ? 0 : item.unreadCount || 0), 0);
 		const prefix = unread ? `(${unread}) ` : '';
 		document.title = `${prefix}${chat?.partner?.name ? `${chat.partner.name} · ` : ''}Vedaz Chat`;
 	}, [chat?.partner?.name, chats]);
@@ -107,7 +110,9 @@ export const ChatsPage = () => {
 							<button type='button' aria-label='Dismiss notification prompt' onClick={dismissNotificationPrompt} className='rounded p-1 text-gray-500 hover:bg-purple-100'><X size={14} /></button>
 						</div>
 						)}
-					<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} />
+					<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} onUpdateSettings={(id, changes) => {
+						void updateSettings(id, changes).catch((error: unknown) => toast.error(error instanceof Error ? error.message : 'Could not update chat settings'));
+					}} />
 				</div>
 			</>
 

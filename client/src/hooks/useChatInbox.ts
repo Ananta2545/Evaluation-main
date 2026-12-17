@@ -3,11 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { ChatSummary, Message, MessageStatus, User } from '~/types';
+import type { ChatSettings, ChatSummary, Message, MessageStatus, User } from '~/types';
 
 export const INBOX_KEY = ['chats'];
 
-const byLatest = (a: ChatSummary, b: ChatSummary) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
+const byLatest = (a: ChatSummary, b: ChatSummary) => Number(!!b.settings?.pinned) - Number(!!a.settings?.pinned) || new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
 const isVisible = () => document.visibilityState === 'visible';
 
 /**
@@ -127,10 +127,23 @@ export const useChatInbox = (openChatId?: string) => {
 		}
 	});
 
+	useSocketEvent<{ chatId: string; settings: ChatSettings }>('chatSettingsUpdated', ({ chatId, settings }) => {
+		const patch = (chat: ChatSummary): ChatSummary => chat._id === chatId ? { ...chat, settings } : chat;
+		update((chats) => chats.map(patch).sort(byLatest));
+		queryClient.setQueryData<ChatSummary>(['chat', chatId], (prev: ChatSummary | undefined) => prev ? { ...prev, settings } : prev);
+	});
+
+	const updateSettings = useCallback(async (chatId: string, changes: Partial<ChatSettings>) => {
+		const { data } = await api.patch(`/chats/${chatId}/settings`, changes);
+		const settings = data.settings as ChatSettings;
+		update((chats) => chats.map((chat) => chat._id === chatId ? { ...chat, settings } : chat).sort(byLatest));
+		queryClient.setQueryData<ChatSummary>(['chat', chatId], (prev: ChatSummary | undefined) => prev ? { ...prev, settings } : prev);
+	}, [queryClient, update]);
+
 	// the chat on screen has no unread messages
 	useEffect(() => {
 		if (openChatId) clearUnread(openChatId);
 	}, [openChatId, query.data, clearUnread]);
 
-	return { chats: query.data ?? [], loading: query.isLoading, error: query.error, clearUnread };
+	return { chats: query.data ?? [], loading: query.isLoading, error: query.error, clearUnread, updateSettings };
 };

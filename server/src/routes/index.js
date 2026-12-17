@@ -21,6 +21,7 @@ router.patch('/users/me', isLoggedIn, avatarUpload, users.updateMe);
 
 router.get('/chats', isLoggedIn, chats.listChats);
 router.post('/chats', isLoggedIn, chats.accessChat);
+router.patch('/chats/:chatId/settings', isLoggedIn, chats.updateChatSettings);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 
 router.get('/messages/:chatId/search', isLoggedIn, messages.searchInChat);
