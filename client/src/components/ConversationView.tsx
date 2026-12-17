@@ -26,7 +26,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -166,6 +166,22 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
 
+	// ---- Reactions (B2): hover/focus button on desktop, long-press on touch ----
+	const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
+	const [pickerFor, setPickerFor] = useState<string | null>(null);
+	const longPressTimer = useRef<ReturnType<typeof setTimeout>>();
+	const startLongPress = (id: string) => {
+		clearTimeout(longPressTimer.current);
+		longPressTimer.current = setTimeout(() => setPickerFor(id), 450);
+	};
+	const cancelLongPress = () => clearTimeout(longPressTimer.current);
+	useEffect(() => {
+		if (!pickerFor) return;
+		const close = () => setPickerFor(null);
+		document.addEventListener('click', close);
+		return () => document.removeEventListener('click', close);
+	}, [pickerFor]);
+
 	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
 		const files = e.target?.files ? Array.from(e.target.files) : [];
 		e.target.value = '';
@@ -281,9 +297,49 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const reactionCounts = (msg.reactions || []).reduce<Record<string, number>>((acc, r) => ((acc[r.emoji] = (acc[r.emoji] || 0) + 1), acc), {});
+							const myReaction = (msg.reactions || []).find((r) => r.user === user?._id)?.emoji;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`group relative flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									<button
+										type='button'
+										aria-label='React to this message'
+										title='React'
+										onClick={(e) => {
+											e.stopPropagation();
+											setPickerFor(pickerFor === msg._id ? null : msg._id);
+										}}
+										className={`absolute top-1 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white text-sm shadow-sm transition-opacity focus:opacity-100 ${isUserMessage ? '-left-1' : '-right-1'} ${pickerFor === msg._id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+									>
+										😊
+									</button>
+									{pickerFor === msg._id && (
+										<div
+											className={`absolute -top-11 z-20 flex gap-0.5 rounded-full border border-gray-200 bg-white px-2 py-1.5 shadow-lg ${isUserMessage ? 'right-0' : 'left-0'}`}
+											onClick={(e) => e.stopPropagation()}
+											role='menu'
+											aria-label='Pick a reaction'
+										>
+											{REACTION_EMOJIS.map((emoji) => (
+												<button
+													key={emoji}
+													type='button'
+													aria-label={`React with ${emoji}`}
+													onClick={() => {
+														react(msg._id, emoji);
+														setPickerFor(null);
+													}}
+													className={`flex h-9 w-9 items-center justify-center rounded-full text-lg transition-transform hover:scale-125 ${myReaction === emoji ? 'bg-purple-100 ring-1 ring-purple-400' : ''}`}
+												>
+													{emoji}
+												</button>
+											))}
+										</div>
+									)}
 									<div
+										onTouchStart={() => startLongPress(msg._id)}
+										onTouchEnd={cancelLongPress}
+										onTouchMove={cancelLongPress}
 										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
@@ -324,6 +380,22 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
+										{Object.keys(reactionCounts).length > 0 && (
+											<div className={`mt-1.5 flex flex-wrap gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'}`}>
+												{Object.entries(reactionCounts).map(([emoji, count]) => (
+													<button
+														key={emoji}
+														type='button'
+														aria-label={`${count} reaction${count > 1 ? 's' : ''} ${emoji}${myReaction === emoji ? ', including yours. Tap to remove' : '. Tap to react the same'}`}
+														onClick={() => react(msg._id, emoji)}
+														className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs shadow-sm ${myReaction === emoji ? 'border-purple-400 bg-purple-100 font-semibold' : 'border-gray-200 bg-white'}`}
+													>
+														<span>{emoji}</span>
+														{count > 1 && <span>{count}</span>}
+													</button>
+												))}
+											</div>
+										)}
 									</div>
 								</div>
 							);
