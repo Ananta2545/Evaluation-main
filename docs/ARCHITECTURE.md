@@ -66,6 +66,8 @@ sender app                              server                                  
 
 **Offline outbox (C2):** text messages are written to IndexedDB with their client-generated id, chat id, text, reply target and enqueue order before sending. The outbox flushes messages across chats oldest-first, one acknowledgement at a time; a disconnect or failed acknowledgement leaves that message and later messages queued. Reload hydrates queued text messages as `sending`, and the outbox flushes when the socket reconnects. The server stores a client message id once, so retries after a lost acknowledgement cannot create duplicates. This outbox currently covers text messages; attachment uploads remain on the existing upload flow.
 
+**Browser notifications (C3):** `ChatsPage` asks permission only after the user chooses Enable in an in-app prompt; a dismissed choice is remembered. With permission granted, a new message triggers a browser notification only while the tab is hidden and its chat is not the current route. Clicking the notification focuses the window and navigates to `/chats/:chatId`. The document title prefixes the total unread-message count, for example `(3) Vedaz Chat`; opening a chat clears its unread badge through the existing inbox behavior.
+
 ## Socket events
 
 Client → server
