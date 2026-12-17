@@ -30,6 +30,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const { onlineUsers } = useSocket();
 	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, deleteMessage, notifyTyping } = useConversation(chat._id);
 	const [toDelete, setToDelete] = useState<Message | null>(null);
+	// id of the message whose menu is open (opened by its arrow button or by right-clicking the bubble)
+	const [menuFor, setMenuFor] = useState<string | null>(null);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -284,12 +286,20 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							// Only messages the server has can be deleted; a "sending" or "failed" one is not there yet
+							const hasMenu = msg.status !== 'sending' && msg.status !== 'failed';
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
 										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										onContextMenu={(e) => {
+											// right-click opens the message menu; links and media keep the browser's own menu
+											if (!hasMenu || (e.target as HTMLElement).closest('a, img, video, audio')) return;
+											e.preventDefault();
+											setMenuFor(msg._id);
+										}}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -321,18 +331,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											</>
 										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											{/* Only messages the server has can be deleted; a "sending" or "failed" one is not there yet */}
-											{msg.status !== 'sending' && msg.status !== 'failed' && (
-												<DropdownMenu>
+											{hasMenu && (
+												<DropdownMenu open={menuFor === msg._id} onOpenChange={(open) => setMenuFor(open ? msg._id : null)}>
 													<DropdownMenuTrigger asChild>
-														{/* Always visible on touch screens; on a mouse it shows on hover or keyboard focus */}
+														{/* Always visible, so it can be found: faint on a mouse until the bubble is hovered, full on touch screens */}
 														<button
 															type='button'
 															aria-label='Message options'
 															title='Message options'
-															className='-my-1 -ml-1 mr-auto rounded p-0.5 hover:bg-black/5 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100'
+															className='-my-1 -ml-1.5 mr-auto rounded-full p-0.5 text-gray-500 transition-opacity hover:bg-black/10 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 data-[state=open]:bg-black/10 [@media(hover:hover)]:opacity-50 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100'
 														>
-															<ChevronDown className='h-3.5 w-3.5' />
+															<ChevronDown className='h-4 w-4' />
 														</button>
 													</DropdownMenuTrigger>
 													<DropdownMenuContent align={isUserMessage ? 'end' : 'start'} className='w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
