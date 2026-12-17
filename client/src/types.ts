@@ -1,3 +1,4 @@
+
 export interface User {
 	_id: string;
 	name: string;
@@ -8,6 +9,21 @@ export interface User {
 }
 
 export type MessageStatus = 'sending' | 'failed' | 'sent' | 'delivered' | 'read';
+
+export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
+
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export interface Reaction {
+	user: string;
+	emoji: ReactionEmoji;
+}
+
+export interface ReactionUpdate {
+	chatId: string;
+	messageId: string;
+	reactions: Reaction[];
+}
 
 export interface Attachment {
 	url: string;
@@ -24,6 +40,7 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
+	reactions?: Reaction[];
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;

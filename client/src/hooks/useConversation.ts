@@ -1,8 +1,9 @@
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, ReactionEmoji, ReactionUpdate } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -11,11 +12,8 @@ const SEND_TIMEOUT_MS = 10_000;
 type Pending = { text: string };
 
 /**
- * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
- *
- * Sending: the message is shown at once as "sending" with an id made in the browser. The server saves it with the same
- * id and answers with `messageSent` ("sent"). No answer in 10 s -> "failed", and the retry button sends the same id again
- * (the server stores a message id only once, so a retry can never duplicate it).
+ * Everything about one open conversation: its messages, sending
+ * (optimistic, with retry), ticks, typing and reactions.
  */
 export const useConversation = (chatId: string) => {
 	const { user } = useAuth();
@@ -29,6 +27,9 @@ export const useConversation = (chatId: string) => {
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
 	const me = user?._id ?? '';
+
+	const reactionRequests = useRef(new Set<string>());
+	const reactionEvents = useRef(new Map<string, ReactionUpdate>());
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
 		setMessages((prev) => prev.map((m) => (m._id === id && (!onlyIf || onlyIf.includes(m.status)) ? { ...m, status } : m)));
@@ -56,6 +57,7 @@ export const useConversation = (chatId: string) => {
 		setError(null);
 		setMessages([]);
 		setPartnerTyping(false);
+		reactionEvents.current.clear();
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
 			.finally(() => !cancelled && setLoading(false));
@@ -75,7 +77,7 @@ export const useConversation = (chatId: string) => {
 		};
 	}, [socket, load]);
 
-	// coming back to this tab: what arrived meanwhile is now read
+	// Coming back to this tab: what arrived meanwhile is now read
 	useEffect(() => {
 		const onVisible = () => reportRead(messagesRef.current);
 		document.addEventListener('visibilitychange', onVisible);
@@ -99,12 +101,66 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	// Apply reaction changes without modifying message content or status.
+	const applyReaction = useCallback((update: ReactionUpdate) => {
+		if (update.chatId !== chatId) return;
+
+		setMessages((prev) =>
+			prev.map((message) =>
+				message._id === update.messageId && message.chat === update.chatId
+					? { ...message, reactions: update.reactions }
+					: message
+			)
+		);
+	}, [chatId]);
+
+	// Receive reaction changes from either participant.
+	useSocketEvent<ReactionUpdate>('messageReactionUpdated', (update) => {
+		if (update.chatId !== chatId) return;
+		if (reactionRequests.current.has(update.messageId)) {
+			reactionEvents.current.set(update.messageId, update);
+		}
+		applyReaction(update);
+	});
+
+	// Add, change or remove the current user's reaction.
+	const updateReaction = useCallback(
+		async (messageId: string, emoji: ReactionEmoji | null) => {
+			const message = messagesRef.current.find(
+				(m) => m._id === messageId && m.chat === chatId
+			);
+
+			if (!message || !me || message.status === 'sending' || message.status === 'failed') return;
+			if (reactionRequests.current.has(messageId)) return;
+
+			reactionRequests.current.add(messageId);
+			reactionEvents.current.delete(messageId);
+
+			try {
+				const { data } = await api.put<ReactionUpdate>(
+					`/messages/${chatId}/${messageId}/reaction`,
+					{ emoji }
+				);
+
+				// Prefer a live update received during the request.
+				applyReaction(reactionEvents.current.get(messageId) ?? data);
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not update reaction'));
+			} finally {
+				reactionRequests.current.delete(messageId);
+				reactionEvents.current.delete(messageId);
+			}
+		},
+		[chatId, me, applyReaction]
+	);
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
 		clearTimeout(typingTimer.current);
-		typingTimer.current = setTimeout(() => setPartnerTyping(false), 6000); // in case "stopTyping" never comes
+		typingTimer.current = setTimeout(() => setPartnerTyping(false), 6000);
 	});
+
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
@@ -118,7 +174,7 @@ export const useConversation = (chatId: string) => {
 		[socket, chatId, setStatus]
 	);
 
-	// Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
+	// Files and voice notes: show a placeholder while uploading.
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
 	const sendFiles = useCallback(
@@ -130,14 +186,16 @@ export const useConversation = (chatId: string) => {
 			form.append('chatId', chatId);
 			if (Array.isArray(files)) files.forEach((f) => form.append('files', f));
 			else {
-				// A voice note: named after the format the browser recorded, so it plays everywhere
+				// A voice note: named after the format the browser recorded.
 				const mime = (files.type || 'audio/webm').split(';')[0];
 				const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : 'webm';
 				form.append('files', files, `${type}_${Date.now()}.${ext}`);
 			}
+
 			const uploadId = `upload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 			const label = type === 'audio' ? 'voice message' : `${list.length} ${type.toLowerCase().replace(/s$/, '')}${list.length > 1 ? 's' : ''}`;
 			setUploads((prev) => [...prev, { id: uploadId, label }]);
+
 			try {
 				const { data } = await api.post('/messages/attachments', form, { timeout: 120_000 });
 				setMessages((prev) => mergeMessages(prev, [data.message]));
@@ -174,9 +232,10 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
-	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
+	// Send typing updates at most every 2.5 seconds.
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
+
 	const notifyTyping = useCallback(() => {
 		const now = Date.now();
 		if (now - lastTypingSent.current > 2500) {
@@ -189,7 +248,19 @@ export const useConversation = (chatId: string) => {
 			socket?.emit('stopTyping', { chatId });
 		}, 2000);
 	}, [socket, chatId]);
+
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return {
+		messages,
+		uploads,
+		loading,
+		error,
+		partnerTyping,
+		send,
+		sendFiles,
+		retry,
+		notifyTyping,
+		updateReaction,
+	};
 };
