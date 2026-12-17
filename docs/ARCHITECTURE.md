@@ -63,6 +63,7 @@ Server → client
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
+| `messageEdited` | message DTO including `editedAt` | both participants' apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
@@ -79,9 +80,13 @@ Server → client
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
+| `PATCH /messages/:chatId/:messageId` | edit text with `{ content }`; sender only, within 15 minutes of creation |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
+
+Editing sets `editedAt` without changing `createdAt`, delivery status or chat order. The client updates
+the existing bubble and, when it is the latest message, the inbox preview without increasing unread counts.
 
 ## Client
 
@@ -93,5 +98,6 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 ## Where to hook in
 
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
-- Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
+- Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that
+  checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
