@@ -1,7 +1,28 @@
+import axios from 'axios';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, getToken, setToken } from '~/lib/api';
 import type { User } from '~/types';
+
+const USER_KEY = 'vedaz-chat-user';
+
+const readCachedUser = (): User | null => {
+	try {
+		const raw = localStorage.getItem(USER_KEY);
+		return raw ? (JSON.parse(raw) as User) : null;
+	} catch {
+		return null;
+	}
+};
+
+const writeCachedUser = (user: User | null) => {
+	try {
+		if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+		else localStorage.removeItem(USER_KEY);
+	} catch {
+		/* storage unavailable */
+	}
+};
 
 interface AuthValue {
 	user: User | null;
@@ -16,32 +37,50 @@ const AuthContext = createContext<AuthValue | null>(null);
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
 	const queryClient = useQueryClient();
-	const [token, setTokenState] = useState<string | null>(getToken());
-	const [user, setUser] = useState<User | null>(null);
-	const [loading, setLoading] = useState<boolean>(!!getToken());
+	const initialToken = getToken();
+	const cachedUser = initialToken ? readCachedUser() : null;
+	const [token, setTokenState] = useState<string | null>(initialToken);
+	const [user, setUser] = useState<User | null>(cachedUser);
+	const [loading, setLoading] = useState<boolean>(!!initialToken && !cachedUser);
 
 	const start = useCallback((nextToken: string, nextUser: User) => {
 		setToken(nextToken);
+		writeCachedUser(nextUser);
 		setTokenState(nextToken);
 		setUser(nextUser);
 	}, []);
 
 	const logout = useCallback(() => {
 		setToken(null);
+		writeCachedUser(null);
 		setTokenState(null);
 		setUser(null);
 		queryClient.clear();
 	}, [queryClient]);
 
-	// Who am I? (when the app opens with a saved login)
+	// Verify saved login; keep cached user on network/offline errors so reloads in airplane mode stay signed in
 	useEffect(() => {
-		if (!getToken()) return;
-		api
-			.get('/auth/me')
-			.then(({ data }) => setUser(data.user))
-			.catch(() => logout())
-			.finally(() => setLoading(false));
-	}, [logout]);
+		if (!token) return;
+		const verify = () =>
+			api
+				.get('/auth/me')
+				.then(({ data }) => {
+					writeCachedUser(data.user);
+					setUser(data.user);
+				})
+				.catch((err) => {
+					const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+					if (status === 401 || status === 403 || !readCachedUser()) logout();
+				})
+				.finally(() => setLoading(false));
+
+		verify();
+		const onOnline = () => {
+			if (getToken()) void verify();
+		};
+		window.addEventListener('online', onOnline);
+		return () => window.removeEventListener('online', onOnline);
+	}, [token, logout]);
 
 	const value = useMemo<AuthValue>(
 		() => ({

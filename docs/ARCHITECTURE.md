@@ -42,7 +42,8 @@ sender app                              server                                  
 
 - **Message ids come from the sender's app** (a MongoDB-style hex id). The message has its final id before the server sees it, so
   `messageSent` replaces the optimistic copy and a **retry can never create a duplicate**: the server stores an id once.
-- No answer within 10 s → the message becomes `failed` and shows a retry button.
+- **Offline outbox (`client/src/utils/outbox.ts`)**: outgoing text messages are persisted in IndexedDB (with `localStorage` fallback) keyed per user and client-generated `_id`, shown immediately as `sending` (surviving page reloads), and flushed strictly in FIFO order when the socket reconnects. `BroadcastChannel` and Web Locks coordinate multiple open tabs, and the server handles concurrent duplicate `_id` inserts idempotently without re-emitting `newMessageReceived`.
+- No answer within 10 s while online (or a permanent server validation error) → the message becomes `failed` and shows a retry button.
 - **Status only moves forward** (`sent < delivered < read`). On the server `advanceStatus` filters on this; on the client `mergeMessages` does.
 - If the receiver was offline, their messages become `delivered` when they connect.
 
@@ -52,7 +53,7 @@ Client → server
 
 | Event | Payload | Notes |
 | --- | --- | --- |
-| `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `newMessage` | `{ chatId, message, _id }` + ack `{ ok, message?, error?, permanent? }` | text only; idempotent on `_id` retries |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |

@@ -1,9 +1,9 @@
-import { CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, Clock, LogOut, MessageSquarePlus, Search } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, MessageStatus } from '~/types';
 import { formatListTime } from '~/utils/format';
 import { previewOf } from '~/utils/messages';
 
@@ -18,6 +18,13 @@ interface ChatListProps {
 }
 
 const TypingText = () => <span className='font-medium text-green-600'>typing…</span>;
+
+const StatusIcon = ({ status }: { status?: MessageStatus }) => {
+	if (status === 'sending') return <Clock size={14} className='shrink-0 text-gray-400' />;
+	if (status === 'failed') return <AlertCircle size={14} className='shrink-0 text-red-500' />;
+	if (status === 'sent') return <Check size={15} className='shrink-0 text-gray-400' />;
+	return <CheckCheck size={16} className={`shrink-0 ${status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />;
+};
 
 const UnreadBadge = ({ count }: { count?: number }) =>
 	count ? (
@@ -157,7 +164,7 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 											<TypingText />
 										) : (
 											<>
-												{mine && last && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
+												{mine && last && <StatusIcon status={last.status} />}
 												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''}`}>{last ? previewOf(last.content, last.hasAttachments) : 'No messages yet'}</span>
 											</>
 										)
