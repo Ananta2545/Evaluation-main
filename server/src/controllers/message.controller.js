@@ -1,10 +1,10 @@
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { requireChatFor } = require('../utils/chatAccess');
+const { isId, findChatFor, requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, deleteMessage: removeMessage } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -16,7 +16,7 @@ const listMessages = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.params.chatId, req.user._id);
 	const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || DEFAULT_LIMIT, 1), MAX_LIMIT);
 
-	const filter = { chat: chat._id };
+	const filter = { chat: chat._id, deletedFor: { $ne: req.user._id } };
 	if (req.query.before) {
 		const cursor = await Message.findOne({ _id: req.query.before, chat: chat._id }, { createdAt: 1 }).lean();
 		if (!cursor) throw new HttpError(400, 'Unknown "before" message');
@@ -57,4 +57,18 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// DELETE /api/messages/:messageId { scope: 'me' | 'everyone' }
+const deleteMessage = asyncHandler(async (req, res) => {
+	if (!isId(req.params.messageId)) throw new HttpError(400, 'Invalid message id');
+	const message = await Message.findById(req.params.messageId);
+	if (!message) throw new HttpError(404, 'Message not found');
+	// Check membership without leaking whether a message belongs to another user's chat
+	const chat = await findChatFor(message.chat, req.user._id);
+	if (!chat) throw new HttpError(404, 'Message not found');
+
+	const scope = String(req.body?.scope || req.query?.scope || 'me');
+	const result = await removeMessage({ chat, message, userId: req.user._id, scope });
+	res.json({ success: true, ...result });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, deleteMessage };

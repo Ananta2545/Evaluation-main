@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { ChatSummary, Message, MessageStatus } from '~/types';
+import type { ChatSummary, Message, MessageDeletedEvent, MessageStatus } from '~/types';
 
 export const INBOX_KEY = ['chats'];
 
@@ -78,6 +78,18 @@ export const useChatInbox = (openChatId?: string) => {
 			chats.map((c) => (c._id === chatId && c.lastMessage?._id && messageIds.includes(c.lastMessage._id) ? { ...c, lastMessage: { ...c.lastMessage, status } } : c))
 		)
 	);
+
+	// a message in a chat was deleted for me or for everyone
+	useSocketEvent<MessageDeletedEvent>('messageDeleted', (e) => {
+		const looking = openRef.current === e.chatId && isVisible();
+		update((chats) =>
+			chats.map((c) =>
+				c._id === e.chatId
+					? { ...c, lastMessage: e.lastMessage, unreadCount: looking ? 0 : e.unreadCount }
+					: c
+			)
+		);
+	});
 
 	// the chat on screen has no unread messages
 	useEffect(() => {

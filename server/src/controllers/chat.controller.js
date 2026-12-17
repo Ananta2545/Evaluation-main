@@ -5,6 +5,7 @@ const User = require('../models/user.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { isId, requireChatFor, otherParticipant } = require('../utils/chatAccess');
+const { toLastMessageSummary } = require('../utils/messageDto');
 const { isOnline } = require('../socket/realtime');
 
 const partnerFields = 'name avatarUrl about lastSeenAt';
@@ -52,22 +53,23 @@ const listChats = asyncHandler(async (req, res) => {
 	const chatIds = chats.map((c) => c._id);
 	const [latest, unread] = await Promise.all([
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds } } },
-			{ $sort: { createdAt: -1 } },
+			{ $match: { chat: { $in: chatIds }, deletedFor: { $ne: me } } },
+			{ $sort: { createdAt: -1, _id: -1 } },
 			{
 				$group: {
 					_id: '$chat',
 					content: { $first: '$content' },
 					hasAttachments: { $first: { $gt: [{ $size: { $ifNull: ['$attachments', []] } }, 0] } },
 					messageId: { $first: '$_id' },
-				senderId: { $first: '$sender' },
+					senderId: { $first: '$sender' },
 					status: { $first: '$status' },
+					deletedAt: { $first: '$deletedAt' },
 					createdAt: { $first: '$createdAt' },
 				},
 			},
 		]),
 		Message.aggregate([
-			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' } } },
+			{ $match: { chat: { $in: chatIds }, sender: { $ne: me }, status: { $ne: 'read' }, deletedFor: { $ne: me }, deletedAt: null } },
 			{ $group: { _id: '$chat', count: { $sum: 1 } } },
 		]),
 	]);
@@ -79,9 +81,7 @@ const listChats = asyncHandler(async (req, res) => {
 		chats: chats.map((chat) => {
 			const last = latestBy.get(String(chat._id));
 			return withPartner(chat, me, {
-				lastMessage: last
-					? { _id: String(last.messageId), content: last.content, hasAttachments: last.hasAttachments, senderId: String(last.senderId), status: last.status, createdAt: last.createdAt }
-					: null,
+				lastMessage: toLastMessageSummary(last),
 				unreadCount: unreadBy.get(String(chat._id)) || 0,
 			});
 		}),

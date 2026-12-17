@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { DeleteScope, Message, MessageDeletedEvent, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -99,6 +99,21 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	useSocketEvent<MessageDeletedEvent>('messageDeleted', (e) => {
+		if (e.chatId !== chatId) return;
+		if (e.scope === 'me') {
+			setMessages((prev) => prev.filter((m) => m._id !== e.messageId));
+			return;
+		}
+		setMessages((prev) =>
+			prev.map((m) =>
+				m._id === e.messageId
+					? { ...m, content: '', attachments: [], deleted: true, deletedAt: e.deletedAt ?? new Date().toISOString() }
+					: m
+			)
+		);
+	});
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -174,6 +189,36 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	const deleteMessage = useCallback(
+		async (messageId: string, scope: DeleteScope): Promise<boolean> => {
+			const target = messagesRef.current.find((m) => m._id === messageId);
+			if (target?.status === 'failed') {
+				pending.current.delete(messageId);
+				setMessages((prev) => prev.filter((m) => m._id !== messageId));
+				return true;
+			}
+			try {
+				const { data } = await api.delete(`/messages/${messageId}`, { data: { scope }, params: { scope } });
+				if (scope === 'me') {
+					setMessages((prev) => prev.filter((m) => m._id !== messageId));
+				} else {
+					setMessages((prev) =>
+						prev.map((m) =>
+							m._id === messageId
+								? { ...m, content: '', attachments: [], deleted: true, deletedAt: data.message?.deletedAt ?? new Date().toISOString() }
+								: m
+						)
+					);
+				}
+				return true;
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not delete message'));
+				return false;
+			}
+		},
+		[]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +236,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, deleteMessage, notifyTyping };
 };

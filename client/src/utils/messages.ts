@@ -32,4 +32,14 @@ export const makeMessageId = () => {
 	return timestamp + random;
 };
 
-export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');
+export const DELETE_FOR_EVERYONE_WINDOW_MS = 15 * 60 * 1000;
+
+export const canDeleteForEveryone = (msg: Message, userId?: string) => {
+	if (!userId || msg.sender !== userId || msg.deleted) return false;
+	if (msg.status === 'sending' || msg.status === 'failed') return false;
+	const createdMs = new Date(msg.createdAt).getTime();
+	return Number.isFinite(createdMs) && Date.now() - createdMs <= DELETE_FOR_EVERYONE_WINDOW_MS;
+};
+
+export const previewOf = (content?: string, hasAttachments?: boolean, deleted?: boolean) =>
+	deleted ? 'This message was deleted' : content || (hasAttachments ? '📎 Attachment' : '');
