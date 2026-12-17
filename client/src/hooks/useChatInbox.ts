@@ -90,6 +90,16 @@ export const useChatInbox = (openChatId?: string) => {
 		);
 	});
 
+	// Live events sent while the connection was down are lost (a deletion, a new message): refetch the list when it is back
+	useEffect(() => {
+		if (!socket) return;
+		const onReconnect = () => queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+		socket.io.on('reconnect', onReconnect);
+		return () => {
+			socket.io.off('reconnect', onReconnect);
+		};
+	}, [socket, queryClient]);
+
 	// the chat on screen has no unread messages
 	useEffect(() => {
 		if (openChatId) clearUnread(openChatId);
