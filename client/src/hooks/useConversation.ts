@@ -82,7 +82,29 @@ export const useConversation = (chatId: string) => {
 		return () => document.removeEventListener('visibilitychange', onVisible);
 	}, [reportRead]);
 
-	useSocketEvent<Message>('messageSent', (msg) => {
+	const applyEditedMessage = useCallback((msg: Message) => {
+    if (msg.chat !== chatId) return;
+
+    setMessages((prev) =>
+        prev.map((m) => {
+            if (m._id !== msg._id) return m;
+
+            if (m.editedAt && msg.editedAt &&
+                new Date(m.editedAt) > new Date(msg.editedAt)) {
+                return m;
+            }
+
+            return {
+                ...m,
+                content: msg.content,
+                editedAt: msg.editedAt,
+            };
+        })
+    );
+}, [chatId]);
+
+useSocketEvent<Message>('messageEdited', applyEditedMessage);
+useSocketEvent<Message>('messageSent', (msg) => {
 		if (msg.chat !== chatId) return;
 		pending.current.delete(msg._id);
 		setMessages((prev) => mergeMessages(prev, [msg]));
@@ -150,6 +172,19 @@ export const useConversation = (chatId: string) => {
 		[chatId]
 	);
 
+	const editMessage = useCallback(
+    async (messageId: string, content: string) => {
+        const { data } = await api.patch<{
+            success: boolean;
+            message: Message;
+        }>(`/messages/${chatId}/${messageId}`, {
+            content: content.trim(),
+        });
+
+        applyEditedMessage(data.message);
+    },
+    [chatId, applyEditedMessage]
+);
 	const send = useCallback(
 		(text: string) => {
 			const content = text.trim();
@@ -191,5 +226,16 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return {
+    messages,
+    uploads,
+    loading,
+    error,
+    partnerTyping,
+    send,
+    sendFiles,
+    retry,
+    notifyTyping,
+    editMessage,
+};
 };

@@ -13,8 +13,8 @@ import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
-import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import { fileUrl, errorMessage } from '~/lib/api';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
@@ -26,7 +26,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const {
+    messages,
+    uploads,
+    loading,
+    error,
+    partnerTyping,
+    send,
+    sendFiles,
+    retry,
+    notifyTyping,
+    editMessage,
+} = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,6 +45,52 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const videoRef = useRef<HTMLInputElement>(null);
 	const [newMessage, setNewMessage] = useState('');
+	const [editingMessage, setEditingMessage] = useState<Message | null>(null);
+const [editDraft, setEditDraft] = useState('');
+const [savingEdit, setSavingEdit] = useState(false);
+const [editError, setEditError] = useState('');
+const [now, setNow] = useState(Date.now());
+
+useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+}, []);
+
+useEffect(() => {
+    setEditingMessage(null);
+    setEditError('');
+}, [chat._id]);
+
+const canEditMessage = (msg: Message) =>
+    msg.sender === user?._id &&
+    msg.status !== 'sending' &&
+    msg.status !== 'failed' &&
+    !!msg.content.trim() &&
+    now - new Date(msg.createdAt).getTime() < 15 * 60 * 1000;
+
+const startEditing = (msg: Message) => {
+    if (!canEditMessage(msg)) return;
+
+    setEditingMessage(msg);
+    setEditDraft(msg.content);
+    setEditError('');
+};
+
+const saveEditedMessage = async () => {
+    if (!editingMessage || savingEdit || !editDraft.trim()) return;
+
+    setSavingEdit(true);
+    setEditError('');
+
+    try {
+        await editMessage(editingMessage._id, editDraft);
+        setEditingMessage(null);
+    } catch (err) {
+        setEditError(errorMessage(err, 'Could not edit message'));
+    } finally {
+        setSavingEdit(false);
+    }
+};
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
@@ -309,7 +366,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
 										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											<span>{formatClock(msg.createdAt)}</span>
+											{canEditMessage(msg) && (
+    <button
+        type='button'
+        onClick={() => startEditing(msg)}
+        aria-label='Edit message'
+        className='mr-1 rounded px-2 py-1 font-medium text-purple-700 hover:bg-purple-100'
+    >
+        Edit
+    </button>
+)}
+
+{msg.editedAt && (
+    <span className='italic'>edited</span>
+)}
+<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
 													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
@@ -453,7 +524,53 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 			</div>
 
-			{/* Voice Message Preview Modal */}
+			<Dialog
+    open={!!editingMessage}
+    onOpenChange={(open) => {
+        if (!open && !savingEdit) {
+            setEditingMessage(null);
+        }
+    }}
+>
+    <DialogContent>
+        <DialogTitle>Edit message</DialogTitle>
+
+        <textarea
+            value={editDraft}
+            onChange={(e) => setEditDraft(e.target.value)}
+            maxLength={4000}
+            rows={4}
+            disabled={savingEdit}
+            aria-label='Edit message text'
+            className='w-full resize-y rounded-lg border border-purple-200 p-3 text-sm outline-none focus:border-purple-600'
+        />
+
+        {editError && (
+            <p role='alert' className='text-sm text-red-600'>
+                {editError}
+            </p>
+        )}
+
+        <div className='flex justify-end gap-2'>
+            <Button
+                variant='outline'
+                disabled={savingEdit}
+                onClick={() => setEditingMessage(null)}
+            >
+                Cancel
+            </Button>
+
+            <Button
+                disabled={savingEdit || !editDraft.trim()}
+                onClick={saveEditedMessage}
+                className='bg-[#641368] text-white hover:bg-purple-800'
+            >
+                {savingEdit ? 'Saving...' : 'Save'}
+            </Button>
+        </div>
+    </DialogContent>
+</Dialog>
+{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>
 				<DialogContent>
 					<DialogTitle>Preview Voice Message</DialogTitle>

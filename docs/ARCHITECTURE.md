@@ -95,3 +95,37 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+## B4 – Edit a Message
+
+### REST API
+
+- Endpoint: `PATCH /api/messages/:chatId/:messageId`
+- Authentication: Bearer token required.
+- Request body: `{ "content": "Updated message" }`
+- Returns the updated message DTO.
+
+### Validation
+
+- The authenticated user must be a participant of the chat.
+- Only the original sender can edit a message.
+- Editing is allowed within 15 minutes of the original creation time.
+- Content must contain 1–4000 characters after trimming.
+- Existing attachments remain unchanged.
+
+### Database
+
+The Message model includes an optional `editedAt` timestamp. Editing preserves the original creation time and message delivery status.
+
+### Socket.IO event
+
+- Event: `messageEdited`
+- Payload: Updated message DTO, including `editedAt`.
+- Recipients: Both participants through their respective user rooms.
+
+### Client behaviour
+
+The conversation updates the edited message in real time and displays an edited indicator. The chat list preview updates only when the modified message is the latest message in that conversation.
+
+### Testing
+
+Seven server tests cover successful editing, live updates, persistence, sender authorization, outsider access, invalid input, expired messages, preview consistency and authentication.

@@ -1,6 +1,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startTestServer } = require('./helpers');
+const Message = require('../src/models/message.model');
 
 let t, ann, bob, cat, chatId;
 
@@ -135,4 +136,166 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
+});
+// B4: Edit a message
+
+test('sender can edit a message and both users receive the update', async () => {
+    const [a, b] = [
+        await t.socketFor(ann.token),
+        await t.socketFor(bob.token)
+    ];
+
+    const id = '65f000000000000000000003';
+
+    const sent = t.waitFor(a, 'messageSent');
+
+    a.emit('newMessage', {
+        chatId,
+        message: 'Original message',
+        _id: id
+    });
+
+    const original = await sent;
+
+    const [result, senderEvent, receiverEvent] = await Promise.all([
+        t.api('PATCH', `/messages/${chatId}/${id}`, {
+            token: ann.token,
+            body: { content: 'Updated message' }
+        }),
+        t.waitFor(a, 'messageEdited'),
+        t.waitFor(b, 'messageEdited')
+    ]);
+
+    assert.equal(result.status, 200);
+    assert.equal(result.body.message.content, 'Updated message');
+    assert.ok(result.body.message.editedAt);
+    assert.equal(result.body.message.createdAt, original.createdAt);
+
+    assert.equal(senderEvent.content, 'Updated message');
+    assert.equal(receiverEvent.content, 'Updated message');
+
+    const { body } = await t.api('GET', `/messages/${chatId}`, {
+        token: bob.token
+    });
+
+    const saved = body.messages.find((m) => m._id === id);
+
+    assert.equal(saved.content, 'Updated message');
+    assert.ok(saved.editedAt);
+
+    const inbox = await t.api('GET', '/chats', {
+        token: bob.token
+    });
+
+    const chat = inbox.body.chats.find((c) => c._id === chatId);
+
+    assert.equal(chat.lastMessage._id, id);
+    assert.equal(chat.lastMessage.content, 'Updated message');
+});
+
+test('receiver cannot edit another user message', async () => {
+    const id = '65f000000000000000000003';
+
+    const result = await t.api(
+        'PATCH',
+        `/messages/${chatId}/${id}`,
+        {
+            token: bob.token,
+            body: { content: 'Unauthorized edit' }
+        }
+    );
+
+    assert.equal(result.status, 403);
+});
+
+test('outsider cannot edit a chat message', async () => {
+    const id = '65f000000000000000000003';
+
+    const result = await t.api(
+        'PATCH',
+        `/messages/${chatId}/${id}`,
+        {
+            token: cat.token,
+            body: { content: 'Unauthorized edit' }
+        }
+    );
+
+    assert.equal(result.status, 404);
+});
+
+test('empty, over-long and non-text edits are refused', async () => {
+    const id = '65f000000000000000000003';
+
+    for (const content of ['   ', 'x'.repeat(4001), 123]) {
+        const result = await t.api(
+            'PATCH',
+            `/messages/${chatId}/${id}`,
+            {
+                token: ann.token,
+                body: { content }
+            }
+        );
+
+        assert.equal(result.status, 400);
+    }
+});
+test('messages older than 15 minutes cannot be edited', async () => {
+    const oldMessage = await Message.create({
+        chat: chatId,
+        sender: ann.user._id,
+        content: 'Old message',
+        createdAt: new Date(Date.now() - 16 * 60 * 1000),
+        editedAt: new Date(Date.now() - 2 * 60 * 1000)
+    });
+
+    const result = await t.api(
+        'PATCH',
+        `/messages/${chatId}/${oldMessage._id}`,
+        {
+            token: ann.token,
+            body: { content: 'Trying to edit old message' }
+        }
+    );
+
+    assert.equal(result.status, 403);
+
+    const saved = await Message.findById(oldMessage._id);
+    assert.equal(saved.content, 'Old message');
+});
+
+test('editing an older message does not change the latest preview', async () => {
+    const before = (await t.api('GET', '/chats', {
+        token: bob.token
+    })).body.chats.find((c) => c._id === chatId);
+
+    const result = await t.api(
+        'PATCH',
+        `/messages/${chatId}/65f000000000000000000002`,
+        {
+            token: ann.token,
+            body: { content: 'Edited older message' }
+        }
+    );
+
+    assert.equal(result.status, 200);
+
+    const after = (await t.api('GET', '/chats', {
+        token: bob.token
+    })).body.chats.find((c) => c._id === chatId);
+
+    assert.deepEqual(after.lastMessage, before.lastMessage);
+    assert.equal(after.unreadCount, before.unreadCount);
+    assert.equal(after.lastActivityAt, before.lastActivityAt);
+});
+
+test('editing a message requires authentication', async () => {
+    const result = await t.api(
+        'PATCH',
+        `/messages/${chatId}/65f000000000000000000003`,
+        {
+            body: { content: 'Unauthorized edit' }
+        }
+    );
+
+    assert.equal(result.status, 401);
 });
