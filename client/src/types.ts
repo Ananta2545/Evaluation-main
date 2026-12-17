@@ -17,6 +17,18 @@ export interface Attachment {
 	size?: number;
 }
 
+/** The quoted preview inside a reply: who said the original, and a short version of it */
+export interface ReplyPreview {
+	_id: string;
+	/** the original sender's user id, null when the original is deleted */
+	sender: string | null;
+	content: string;
+	hasAttachments: boolean;
+	attachmentKind?: Attachment['kind'];
+	attachmentName?: string;
+	deleted: boolean;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -24,6 +36,8 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
+	/** the quoted original, when this message is a reply */
+	replyTo?: ReplyPreview | null;
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;

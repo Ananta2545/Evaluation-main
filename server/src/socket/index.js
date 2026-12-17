@@ -16,7 +16,8 @@ const partnerIdsOf = async (userId) => {
 
 /**
  * Socket events (client -> server)
- *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
+ *   newMessage { chatId, message, _id, replyTo? }  send a text message; `_id` is made up by the sender's app,
+ *                                           `replyTo` is the id of a message in the same chat being replied to
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
@@ -58,9 +59,11 @@ const setupSocket = (httpServer) => {
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
 				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+				await createMessage({ chat, senderId: me, id: payload._id, content, replyToId: payload.replyTo });
 				reply({ ok: true });
 			} catch (err) {
+				// A bad reply target is the sender's mistake, so say what it was; anything else stays generic
+				if (err.status === 400) return reply({ ok: false, error: err.message });
 				console.error('[socket] newMessage failed:', err.message);
 				reply({ ok: false, error: 'Could not send the message' });
 			}

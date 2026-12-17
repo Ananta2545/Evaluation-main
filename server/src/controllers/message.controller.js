@@ -1,3 +1,4 @@
+const fs = require('fs/promises');
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
@@ -24,7 +25,14 @@ const listMessages = asyncHandler(async (req, res) => {
 	}
 	const page = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
 	const hasMore = page.length > limit;
-	const messages = page.slice(0, limit).reverse().map(toMessageDto);
+	const rows = page.slice(0, limit).reverse();
+	// Quoted previews for replies on this page, fetched in one query; an original that is gone stays
+	// out of the map, so its preview comes back marked deleted instead of breaking the page
+	const replyIds = [...new Set(rows.map((m) => m.replyTo).filter(Boolean).map(String))];
+	const originals = replyIds.length
+		? new Map((await Message.find({ _id: { $in: replyIds }, chat: chat._id }).lean()).map((m) => [String(m._id), m]))
+		: undefined;
+	const messages = rows.map((m) => toMessageDto(m, originals));
 	res.json({ success: true, messages, hasMore });
 });
 
@@ -35,7 +43,7 @@ const markChatRead = asyncHandler(async (req, res) => {
 	res.json({ success: true, updated: updated.length });
 });
 
-// POST /api/messages/attachments (multipart: chatId, content?, id?, files[])
+// POST /api/messages/attachments (multipart: chatId, content?, id?, replyTo?, files[])
 const sendAttachments = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.body.chatId, req.user._id);
 	const files = req.files || [];
@@ -47,14 +55,21 @@ const sendAttachments = asyncHandler(async (req, res) => {
 		mimetype: f.mimetype,
 		size: f.size,
 	}));
-	const { dto } = await createMessage({
-		chat,
-		senderId: req.user._id,
-		id: req.body.id,
-		content: String(req.body.content || '').trim().slice(0, 4000),
-		attachments,
-	});
-	res.status(201).json({ success: true, message: dto });
+	try {
+		const { dto } = await createMessage({
+			chat,
+			senderId: req.user._id,
+			id: req.body.id,
+			content: String(req.body.content || '').trim().slice(0, 4000),
+			attachments,
+			replyToId: req.body.replyTo,
+		});
+		res.status(201).json({ success: true, message: dto });
+	} catch (err) {
+		// The files are already on disk; a refused message (for example a bad reply target) must not leave them behind
+		await Promise.all(files.map((f) => fs.unlink(f.path).catch(() => {})));
+		throw err;
+	}
 });
 
 module.exports = { listMessages, markChatRead, sendAttachments };

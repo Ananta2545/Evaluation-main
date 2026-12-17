@@ -3,7 +3,8 @@ const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const { otherParticipant, isId } = require('../utils/chatAccess');
+const HttpError = require('../utils/httpError');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -14,19 +15,31 @@ const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
  *  - the sender's other open apps get `messageSent` (the sending app uses it to show the first tick),
  *    the receiver's apps get `newMessageReceived`
  */
-const createMessage = async ({ chat, senderId, id, content = '', attachments = [] }) => {
+// The original a reply points at, or null. It must be a message in this same chat: a reply can never
+// quote a message from another chat, and the sender is already known to be in this chat (checked by callers).
+const findReplyOriginal = async (chat, replyToId) => {
+	if (!replyToId) return null;
+	const original = isId(replyToId) ? await Message.findOne({ _id: replyToId, chat: chat._id }).lean() : null;
+	if (!original) throw new HttpError(400, 'Replied-to message not found in this chat');
+	return original;
+};
+
+const createMessage = async ({ chat, senderId, id, content = '', attachments = [], replyToId }) => {
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
 
 	let message = await Message.findById(_id);
+	let original = null;
 	if (message) {
 		// A retry of a message that was already saved: nothing new to store, tell the sender again
 		if (String(message.sender) !== String(senderId)) throw new Error('Message id already used');
+		if (message.replyTo) original = await Message.findOne({ _id: message.replyTo, chat: chat._id }).lean();
 	} else {
-		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
+		original = await findReplyOriginal(chat, replyToId);
+		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments, replyTo: original?._id || null });
 		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
 	}
 
-	const dto = toMessageDto(message);
+	const dto = toMessageDto(message, original ? new Map([[String(original._id), original]]) : undefined);
 	const receiverId = otherParticipant(chat, senderId);
 	emitToUser(senderId, 'messageSent', dto);
 	emitToUser(receiverId, 'newMessageReceived', dto);

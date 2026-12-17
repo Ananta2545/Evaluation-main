@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], replyTo (id of the message being replied to, or null), type (`text`), status (`sent` / `delivered` / `read`) |
 
 ## Sending a message
 
@@ -46,13 +46,27 @@ sender app                              server                                  
 - **Status only moves forward** (`sent < delivered < read`). On the server `advanceStatus` filters on this; on the client `mergeMessages` does.
 - If the receiver was offline, their messages become `delivered` when they connect.
 
+## Replies
+
+A reply is a normal message with `replyTo` set to the original message's id. The sender's app passes that id
+with the send (`replyTo` on the `newMessage` socket payload, or as a multipart field on
+`POST /messages/attachments`). The server checks the sender is in the chat and that the original belongs to
+that same chat, and refuses the send otherwise, so a reply can never quote a message from another chat.
+
+The message DTO carries `replyTo` as a small quoted preview instead of the bare id:
+`{ _id, sender, content, hasAttachments, attachmentKind, attachmentName, deleted }`, with `content` cut to
+200 characters. It is `null` for a normal message. If the original no longer exists, the preview comes back
+with `deleted: true` and empty content, and the client shows "Message deleted". The same DTO is used for the
+REST page, `messageSent` and `newMessageReceived`, so a reply looks the same live and after a reload. On the
+client, tapping the quote scrolls to the original message and highlights it briefly.
+
 ## Socket events
 
 Client → server
 
 | Event | Payload | Notes |
 | --- | --- | --- |
-| `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
+| `newMessage` | `{ chatId, message, _id, replyTo? }` + ack `{ ok, error? }` | text only; attachments go through REST. `replyTo` quotes a message in the same chat |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
@@ -79,7 +93,7 @@ Server → client
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
-| `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `replyTo?`, `files[]` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
 
