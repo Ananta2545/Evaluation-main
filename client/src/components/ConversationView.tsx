@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, SmilePlus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -14,19 +14,32 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, MessageReaction } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
 
+const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
+
+const groupReactions = (reactions: MessageReaction[] | undefined, myId: string) => {
+	const counts = new Map<string, { emoji: string; count: number; mine: boolean }>();
+	for (const r of reactions || []) {
+		const entry = counts.get(r.emoji) || { emoji: r.emoji, count: 0, mine: false };
+		entry.count += 1;
+		if (r.userId === myId) entry.mine = true;
+		counts.set(r.emoji, entry);
+	}
+	return [...counts.values()];
+};
+
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -38,12 +51,61 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	const prevLastMessageId = useRef<string | undefined>(undefined);
+	// Follow new messages, unless the reader scrolled up (their own new messages always scroll down)
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
+		const isNewLastMessage = last?._id !== prevLastMessageId.current;
+		prevLastMessageId.current = last?._id;
+		if (stickToBottom.current || (isNewLastMessage && last?.sender === user?._id)) {
+			el.scrollTop = el.scrollHeight;
+		}
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+	// ---- Reactions picker (click/hover on desktop, long-press or tap icon on mobile) ----
+	const [pickerMsgId, setPickerMsgId] = useState<string | null>(null);
+	const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	const startLongPress = (msgId: string) => {
+		if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+		longPressTimerRef.current = setTimeout(() => setPickerMsgId(msgId), 450);
+	};
+
+	const cancelLongPress = () => {
+		if (longPressTimerRef.current) {
+			clearTimeout(longPressTimerRef.current);
+			longPressTimerRef.current = null;
+		}
+	};
+
+	const handlePickReaction = (msgId: string, emoji: string) => {
+		setPickerMsgId(null);
+		react(msgId, emoji);
+	};
+
+	useEffect(() => {
+		setPickerMsgId(null);
+	}, [chat._id]);
+
+	useEffect(() => {
+		if (!pickerMsgId) return;
+		const onPointerDown = (e: PointerEvent) => {
+			if (!(e.target as Element | null)?.closest?.('[data-reaction-ui]')) setPickerMsgId(null);
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') setPickerMsgId(null);
+		};
+		document.addEventListener('pointerdown', onPointerDown);
+		document.addEventListener('keydown', onKeyDown);
+		return () => {
+			document.removeEventListener('pointerdown', onPointerDown);
+			document.removeEventListener('keydown', onKeyDown);
+		};
+	}, [pickerMsgId]);
+
+	useEffect(() => () => cancelLongPress(), []);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -281,49 +343,118 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const canReact = msg.status !== 'sending' && msg.status !== 'failed';
+							const groupedReactions = groupReactions(msg.reactions, user?._id ?? '');
+							const isPickerOpen = pickerMsgId === msg._id;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
-										{showTail &&
-											(isUserMessage ? (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
-													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
-												</svg>
-											) : (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
-													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
-													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
-												</svg>
-											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
-											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
-										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
-												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'failed' && (
-														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
-															Not sent, tap to retry
-														</button>
-													)}
-													{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
-													{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
-												</span>
+								<div className={`group flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+									<div className={`flex max-w-[85%] flex-col lg:max-w-2xl ${isUserMessage ? 'items-end' : 'items-start'}`}>
+										<div className={`relative flex items-center gap-1 ${isUserMessage ? 'flex-row' : 'flex-row-reverse'}`}>
+											{canReact && (
+												<button
+													type='button'
+													data-reaction-ui
+													aria-label='Add reaction'
+													title='React'
+													onClick={() => setPickerMsgId(isPickerOpen ? null : msg._id)}
+													className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-gray-400 transition hover:bg-purple-50 hover:text-purple-700 ${isPickerOpen ? 'bg-purple-50 text-purple-700 opacity-100' : 'opacity-60 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100'
+														}`}
+												>
+													<SmilePlus className='h-4 w-4' />
+												</button>
 											)}
-										</p>
+											<div
+												onTouchStart={() => canReact && startLongPress(msg._id)}
+												onTouchEnd={cancelLongPress}
+												onTouchMove={cancelLongPress}
+												onTouchCancel={cancelLongPress}
+												className={`relative min-w-0 rounded-xl border px-4 py-3 shadow-sm ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+													} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+											>
+												{isPickerOpen && (
+													<div
+														data-reaction-ui
+														role='toolbar'
+														aria-label='Choose a reaction'
+														className={`absolute z-30 flex items-center gap-0.5 rounded-full border border-purple-100 bg-white px-1.5 py-1 shadow-lg ${msgIndex === 0 ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
+															} ${isUserMessage ? 'right-0' : 'left-0'}`}
+													>
+														{REACTION_EMOJIS.map((emoji) => {
+															const selected = (msg.reactions || []).some((r) => r.userId === user?._id && r.emoji === emoji);
+															return (
+																<button
+																	key={emoji}
+																	type='button'
+																	aria-label={`React with ${emoji}`}
+																	aria-pressed={selected}
+																	onClick={() => handlePickReaction(msg._id, emoji)}
+																	className={`flex h-8 w-8 items-center justify-center rounded-full text-lg transition hover:scale-125 hover:bg-purple-50 ${selected ? 'bg-purple-100 ring-1 ring-purple-300' : ''
+																		}`}
+																>
+																	{emoji}
+																</button>
+															);
+														})}
+													</div>
+												)}
+												{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
+												{showTail &&
+													(isUserMessage ? (
+														<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
+															<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
+														</svg>
+													) : (
+														<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
+															<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
+															{/* the bubble's grey border, continued around the tail */}
+															<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
+														</svg>
+													))}
+												{msg.attachments?.map((attachment, index) => (
+													<div className='mb-2 max-w-[100%]' key={index}>
+														<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+													</div>
+												))}
+												{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
+												{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+												<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+													<span>{formatClock(msg.createdAt)}</span>
+													{isUserMessage && (
+														<span>
+															{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+															{msg.status === 'failed' && (
+																<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
+																	Not sent, tap to retry
+																</button>
+															)}
+															{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
+															{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
+															{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
+														</span>
+													)}
+												</p>
+											</div>
+										</div>
+										{groupedReactions.length > 0 && (
+											<div className={`mt-1 flex flex-wrap gap-1 ${isUserMessage ? 'justify-end' : 'justify-start'}`}>
+												{groupedReactions.map((r) => (
+													<button
+														key={r.emoji}
+														type='button'
+														onClick={() => react(msg._id, r.emoji)}
+														aria-label={`${r.emoji} ${r.count}${r.mine ? ', remove your reaction' : ', add your reaction'}`}
+														title={r.mine ? 'Tap to remove your reaction' : 'Tap to react'}
+														className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium shadow-sm transition ${r.mine
+																? 'border-purple-300 bg-purple-100 text-purple-900 hover:bg-purple-200'
+																: 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+															}`}
+													>
+														<span>{r.emoji}</span>
+														<span className='tabular-nums'>{r.count}</span>
+													</button>
+												))}
+											</div>
+										)}
 									</div>
 								</div>
 							);

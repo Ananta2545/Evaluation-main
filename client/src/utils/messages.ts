@@ -20,7 +20,8 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 			continue;
 		}
 		const status = rankOf(existing.status) > rankOf(m.status) ? existing.status : m.status;
-		byId.set(id, { ...existing, ...m, status });
+		const reactions = m.reactions ?? existing.reactions;
+		byId.set(id, { ...existing, ...m, status, reactions });
 	}
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };
