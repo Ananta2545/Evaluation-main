@@ -12,6 +12,25 @@
 
 html, body, #root { height: 100%; }
 
+/* Reply jiggle: a short left-right pop on the bubble being replied to, so the
+   action is visible. Ends exactly where it started. */
+@keyframes reply-jiggle {
+	0% { transform: translateX(0) scale(1); }
+	20% { transform: translateX(-6px) scale(1.03); }
+	40% { transform: translateX(6px) scale(1.03); }
+	60% { transform: translateX(-4px) scale(1.02); }
+	80% { transform: translateX(4px) scale(1.01); }
+	100% { transform: translateX(0) scale(1); }
+}
+.reply-jiggle {
+	animation: reply-jiggle 400ms ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+	.reply-jiggle {
+		animation: none;
+	}
+}
+
 @layer base {
 	:root {
 		--background: 0 0% 100%;

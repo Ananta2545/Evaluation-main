@@ -50,12 +50,31 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [replyingTo, setReplyingTo] = useState<Message | null>(null);
 	const [highlightedId, setHighlightedId] = useState<string | null>(null);
 	const highlightTimer = useRef<ReturnType<typeof setTimeout>>();
+	// The bubble being replied to jiggles briefly, so the action is visible
+	const [jiggleId, setJiggleId] = useState<string | null>(null);
+	const jiggleTimer = useRef<ReturnType<typeof setTimeout>>();
 	useEffect(() => setReplyingTo(null), [chat._id]);
-	useEffect(() => () => clearTimeout(highlightTimer.current), []);
+	useEffect(
+		() => () => {
+			clearTimeout(highlightTimer.current);
+			clearTimeout(jiggleTimer.current);
+		},
+		[]
+	);
 
-	const startReply = (msg: Message) => {
+	const startReply = (msg: Message, fromSwipe = false) => {
 		setReplyingTo(msg);
 		messageInputRef.current?.focus();
+		// Clear first, then re-add on the next frame, so re-clicking the same
+		// message replays the jiggle instead of leaving a finished class on it.
+		// After a swipe, wait for the 200ms spring-back to finish first: the
+		// animation's transform would otherwise override it and snap the bubble.
+		clearTimeout(jiggleTimer.current);
+		setJiggleId(null);
+		jiggleTimer.current = setTimeout(
+			() => requestAnimationFrame(() => setJiggleId(msg._id)),
+			fromSwipe ? 200 : 0
+		);
 	};
 
 	// Swipe to reply, like WhatsApp: drag a bubble sideways past the threshold and let go.
@@ -100,7 +119,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			setSwipe(null);
 			// A real drag should not also land as a click on whatever is under the finger
 			suppressClickUntil.current = Date.now() + 350;
-			if (Math.abs(dx) >= SWIPE_REPLY_PX) startReply(msg);
+			if (Math.abs(dx) >= SWIPE_REPLY_PX) startReply(msg, true);
 		},
 		onPointerCancel: () => {
 			gesture.current = null;
@@ -396,8 +415,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 									<div
 										id={`message-${msg._id}`}
 										{...swipeHandlers(msg)}
+										onAnimationEnd={(e) => e.target === e.currentTarget && jiggleId === msg._id && setJiggleId(null)}
 										style={{ transform: swipeDx ? `translateX(${swipeDx}px)` : undefined }}
-										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm [touch-action:pan-y] lg:max-w-2xl ${
+										className={`relative max-w-[80%] scroll-mt-24 rounded-xl border px-4 py-3 shadow-sm [touch-action:pan-y] lg:max-w-2xl ${jiggleId === msg._id ? 'reply-jiggle' : ''} ${
 											swipeDx ? 'cursor-grabbing select-none transition-shadow' : 'cursor-grab transition-[transform,box-shadow] duration-200 ease-out'
 										} ${isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'} ${
 											showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''
