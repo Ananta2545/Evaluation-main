@@ -7,6 +7,9 @@ const { otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
+const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+
 /**
  * Saves a message and delivers it live.
  *  - `id`: the id the sender's app made up, so the sender, the database and the receiver all use the same one (and a retry
@@ -57,4 +60,23 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+const reactToMessage = async ({chat, userId, messageId, emoji}) => {
+	if(!mongoose.isValidObjectId(messageId)) return null;
+	const message = await Message.findOne({_id : messageId, chat: chat._id}, {reaction: 1}).lean();
+	if(!message) return null
+
+	const mine = message.reactions.find((r) => String(r.user) === String(userId));
+	await Message.updateOne({_id:messageId}, {$pull: { reactions: {user: userId}}} );
+	if(emoji && mine?.emoji !== emoji ){
+		await Message.updateOne({_id: messageId}, {$push: {reactions: {user: userId, emoji}}});
+	}
+
+	const updated = await Message.findById(messageId, {reactions: 1}).lean();
+	const reactions = updated.reactions.map((r) => ({user: String(r.user), emoji: r.emoji }));
+	for (const p of chat.participants) {
+		emitToUser(p, 'reactionUpdated', {chatId: String(chat._id), messageId: String(messageId), reactions });
+	}
+	return reactions;
+};
+
+module.exports = { createMessage, advanceStatus, isOnline, reactToMessage, REACTION_EMOJIS };
