@@ -5,7 +5,10 @@ const env = {
 	mongoUri: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/vedaz-chat',
 	jwtSecret: process.env.JWT_SECRET || '',
 	jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
-	clientOrigins: (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',').map((s) => s.trim()),
+	clientOrigins: (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+		.split(',')
+		.map((s) => s.trim().replace(/\/+$/, ''))
+		.filter(Boolean),
 	isProd: process.env.NODE_ENV === 'production',
 };
 

@@ -2,7 +2,7 @@ import axios from 'axios';
 
 // In development the Vite proxy forwards /api, /uploads and /socket.io to the server (same origin).
 // For a production build served from another origin, set VITE_API_URL at build time.
-export const SERVER_URL: string = import.meta.env.VITE_API_URL || '';
+export const SERVER_URL: string = String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 
 const TOKEN_KEY = 'vedaz-chat-token';
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
