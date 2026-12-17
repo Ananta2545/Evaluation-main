@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { DeleteScope, Message, MessageDeletedEvent, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -99,6 +99,31 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	// "me": gone from my list; "everyone": the bubble becomes "This message was deleted" (mergeMessages clears it)
+	const applyDeletion = useCallback((messageId: string, scope: DeleteScope) => {
+		setMessages((prev) =>
+			scope === 'me' ? prev.filter((m) => m._id !== messageId) : mergeMessages(prev, prev.filter((m) => m._id === messageId).map((m) => ({ ...m, deleted: true })))
+		);
+	}, []);
+
+	// from the other person, or from another app of mine
+	useSocketEvent<MessageDeletedEvent>('messageDeleted', (e) => e.chatId === chatId && applyDeletion(e.messageId, e.scope));
+
+	/** Resolves to true once the server has deleted it; the list changes only then, so nothing has to be put back */
+	const deleteMessage = useCallback(
+		async (messageId: string, scope: DeleteScope) => {
+			try {
+				await api.delete(`/messages/${chatId}/${messageId}`, { params: { for: scope } });
+				applyDeletion(messageId, scope);
+				return true;
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not delete the message'));
+				return false;
+			}
+		},
+		[chatId, applyDeletion]
+	);
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -191,5 +216,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, deleteMessage, notifyTyping };
 };

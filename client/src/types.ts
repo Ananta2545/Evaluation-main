@@ -26,7 +26,19 @@ export interface Message {
 	attachments?: Attachment[];
 	type?: 'text';
 	status: MessageStatus;
+	/** deleted for everyone: content and attachments are empty */
+	deleted?: boolean;
 	createdAt: string;
+}
+
+/** "me" hides a message from my own view; "everyone" (sender only, for a short time) removes it for both people */
+export type DeleteScope = 'me' | 'everyone';
+
+/** Socket event `messageDeleted` */
+export interface MessageDeletedEvent {
+	chatId: string;
+	messageId: string;
+	scope: DeleteScope;
 }
 
 export interface Partner extends User {
@@ -39,6 +51,7 @@ export interface LastMessage {
 	hasAttachments: boolean;
 	senderId: string;
 	status: MessageStatus;
+	deleted?: boolean;
 	createdAt: string;
 }
 
