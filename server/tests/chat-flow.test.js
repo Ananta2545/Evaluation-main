@@ -133,6 +133,34 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 	assert.equal(bad.status, 400);
 });
 
+test('image attachments can be sent with a caption and show in chat list preview', async () => {
+	const b = await t.socketFor(bob.token);
+	const form = new FormData();
+	form.append('chatId', chatId);
+	form.append('content', 'Sunset from the terrace');
+	form.append('files', new Blob(['fake-png-bytes'], { type: 'image/png' }), 'sunset.png');
+	form.append('files', new Blob(['fake-jpg-bytes'], { type: 'image/jpeg' }), 'view.jpg');
+
+	const received = t.waitFor(b, 'newMessageReceived');
+	const res = await fetch(`${t.url}/api/messages/attachments`, {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${ann.token}` },
+		body: form,
+	});
+	assert.equal(res.status, 201);
+	const body = await res.json();
+	assert.equal(body.message.content, 'Sunset from the terrace');
+	assert.equal(body.message.attachments.length, 2);
+	assert.equal(body.message.attachments[0].kind, 'image');
+
+	const msg = await received;
+	assert.equal(msg.content, 'Sunset from the terrace');
+	assert.equal(msg.attachments.length, 2);
+
+	const list = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+	assert.equal(list[0].lastMessage.content, 'Sunset from the terrace');
+});
+
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });

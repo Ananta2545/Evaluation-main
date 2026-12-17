@@ -122,12 +122,14 @@ export const useConversation = (chatId: string) => {
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
 	const sendFiles = useCallback(
-		async (files: File[] | Blob, type: string) => {
+		async (files: File[] | Blob, type: string, caption?: string) => {
 			const list = Array.isArray(files) ? files : [files];
 			if (!list.length) return;
 			if (Array.isArray(files) && files.length > 5) return toast.info(`You can only send up to 5 ${type} at a time.`);
 			const form = new FormData();
 			form.append('chatId', chatId);
+			const trimmedCaption = caption?.trim();
+			if (trimmedCaption) form.append('content', trimmedCaption);
 			if (Array.isArray(files)) files.forEach((f) => form.append('files', f));
 			else {
 				// A voice note: named after the format the browser recorded, so it plays everywhere

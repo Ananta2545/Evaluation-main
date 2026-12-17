@@ -17,6 +17,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { ImagePreviewModal, type StagedImage } from '~/components/ImagePreviewModal';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -164,11 +165,65 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	useEffect(() => () => releaseMicrophone(), []);
 
 	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
+	const [stagedImages, setStagedImages] = useState<StagedImage[]>([]);
+	const [imageCaption, setImageCaption] = useState('');
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
+
+	const stageImagesForPreview = (incoming: File[]) => {
+		const validImages = incoming.filter((f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml');
+		if (!validImages.length) return;
+		const room = Math.max(0, MAX_STAGED - stagedImages.length);
+		if (validImages.length > room) toast.info(`You can send up to ${MAX_STAGED} images at a time.`);
+		const added: StagedImage[] = validImages.slice(0, room).map((file) => ({
+			id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+			file,
+			preview: URL.createObjectURL(file),
+		}));
+		if (added.length) {
+			if (stagedImages.length === 0 && newMessage.trim()) {
+				setImageCaption(newMessage);
+				setNewMessage('');
+			}
+			setStagedImages((prev) => [...prev, ...added]);
+		}
+	};
+
+	const removeStagedImage = (id: string) => {
+		setStagedImages((prev) => {
+			const gone = prev.find((img) => img.id === id);
+			if (gone) URL.revokeObjectURL(gone.preview);
+			const next = prev.filter((img) => img.id !== id);
+			if (next.length === 0) setImageCaption('');
+			return next;
+		});
+	};
+
+	const closeImagePreview = () => {
+		stagedImages.forEach((img) => URL.revokeObjectURL(img.preview));
+		setStagedImages([]);
+		setImageCaption('');
+		messageInputRef.current?.focus();
+	};
+
+	const sendPreviewedImages = () => {
+		if (stagedImages.length === 0) return;
+		const files = stagedImages.map((img) => img.file);
+		const captionToSend = imageCaption.trim();
+		stagedImages.forEach((img) => URL.revokeObjectURL(img.preview));
+		setStagedImages([]);
+		setImageCaption('');
+		sendFiles(files, 'Images', captionToSend);
+		messageInputRef.current?.focus();
+	};
 
 	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
 		const files = e.target?.files ? Array.from(e.target.files) : [];
 		e.target.value = '';
+		if (!files.length) return;
+		if (key === 'Images') {
+			stageImagesForPreview(files);
+			return;
+		}
 		sendFiles(files, key);
 	};
 
@@ -176,14 +231,19 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const files = Array.from(e.clipboardData?.files || []);
 		if (files.length === 0) return;
 		e.preventDefault();
-		const room = Math.max(0, MAX_STAGED - stagedFiles.length);
-		if (files.length > room) toast.info(`You can send up to ${MAX_STAGED} files at a time.`);
-		const added = files.slice(0, room).map((file) => ({
-			id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-			file,
-			preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
-		}));
-		if (added.length) setStagedFiles((prev) => [...prev, ...added]);
+		const images = files.filter((f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml');
+		const nonImages = files.filter((f) => !f.type.startsWith('image/') || f.type === 'image/svg+xml');
+		if (images.length) stageImagesForPreview(images);
+		if (nonImages.length) {
+			const room = Math.max(0, MAX_STAGED - stagedFiles.length);
+			if (nonImages.length > room) toast.info(`You can send up to ${MAX_STAGED} files at a time.`);
+			const added = nonImages.slice(0, room).map((file) => ({
+				id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+				file,
+				preview: null,
+			}));
+			if (added.length) setStagedFiles((prev) => [...prev, ...added]);
+		}
 		messageInputRef.current?.focus();
 	};
 
@@ -198,14 +258,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const files = stagedFiles.map((f) => f.file);
 		stagedFiles.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
 		setStagedFiles([]);
-		const images = files.filter((f) => f.type.startsWith('image/'));
 		const videos = files.filter((f) => f.type.startsWith('video/'));
-		const others = files.filter((f) => !f.type.startsWith('image/') && !f.type.startsWith('video/'));
-		if (images.length) sendFiles(images, 'Images');
+		const others = files.filter((f) => !f.type.startsWith('video/'));
 		if (videos.length) sendFiles(videos, 'Videos');
 		if (others.length) sendFiles(others, 'Files');
 	};
-
 	const handleEnterSend = () => {
 		sendStagedFiles();
 		if (newMessage.trim()) {
@@ -214,7 +271,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 			messageInputRef.current?.focus();
 		}
 	};
-
+	
 	return (
 		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
 			{/* Header */}
@@ -467,6 +524,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					</div>
 				</DialogContent>
 			</Dialog>
+
+			<ImagePreviewModal
+				images={stagedImages}
+				maxImages={MAX_STAGED}
+				caption={imageCaption}
+				onCaptionChange={setImageCaption}
+				onAddMore={stageImagesForPreview}
+				onRemove={removeStagedImage}
+				onClose={closeImagePreview}
+				onSend={sendPreviewedImages}
+			/>
+
 		</div>
 	);
 };
