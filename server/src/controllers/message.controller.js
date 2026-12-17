@@ -4,7 +4,7 @@ const HttpError = require("../utils/httpError");
 const { requireChatFor } = require("../utils/chatAccess");
 const { toMessageDto } = require("../utils/messageDto");
 const { kindOfMime } = require("../middleware/upload");
-const { createMessage, advanceStatus } = require("../services/messageService");
+const { createMessage, setReaction, advanceStatus } = require("../services/messageService");
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
@@ -34,10 +34,25 @@ const listMessages = asyncHandler(async (req, res) => {
   const page = await Message.find(filter)
     .sort({ createdAt: -1, _id: -1 })
     .limit(limit + 1)
+    .populate('replyTo', 'content attachments sender type deletedAt isDeleted')
     .lean();
   const hasMore = page.length > limit;
   const messages = page.slice(0, limit).reverse().map(toMessageDto);
   res.json({ success: true, messages, hasMore });
+});
+
+// PUT /api/messages/:messageId/reaction { emoji } — set/change/remove my reaction (REST fallback for the socket event)
+const reactToMessage = asyncHandler(async (req, res) => {
+  const message = await Message.findOne({ _id: req.params.messageId }, { chat: 1 }).lean();
+  if (!message) throw new HttpError(404, 'Message not found');
+  await requireChatFor(message.chat, req.user._id);
+  const dto = await setReaction({
+    chatId: message.chat,
+    messageId: req.params.messageId,
+    userId: req.user._id,
+    emoji: req.body?.emoji || '',
+  });
+  res.json({ success: true, message: dto });
 });
 
 // PUT /api/messages/read/:chatId: I opened the chat, so everything the other person sent is read
@@ -72,8 +87,9 @@ const sendAttachments = asyncHandler(async (req, res) => {
       .trim()
       .slice(0, 4000),
     attachments,
+    replyTo: req.body.replyTo || null,
   });
   res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };

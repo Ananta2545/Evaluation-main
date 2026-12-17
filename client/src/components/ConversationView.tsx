@@ -1,4 +1,4 @@
-import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle } from "lucide-react";
+import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle, Reply, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   MdArrowBack,
@@ -45,6 +45,16 @@ import { formatClock, formatLastSeen } from "~/utils/format";
 
 const MAX_STAGED = 5;
 const personPic = "/assets/person.jpg";
+const QUICK_REACTIONS = ["❤️", "😂", "👍", "😮", "😢", "🙏"];
+const MORE_REACTIONS = [
+  ...QUICK_REACTIONS,
+  "😍",
+  "😡",
+  "🎉",
+  "👏",
+  "🔥",
+  "🤔",
+];
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
@@ -60,6 +70,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     send,
     sendFiles,
     retry,
+    toggleReaction,
     notifyTyping,
     hasMore,
     loadingOlder,
@@ -78,9 +89,47 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   const videoRef = useRef<HTMLInputElement>(null);
   const [newMessage, setNewMessage] = useState("");
   const [newMessageCount, setNewMessageCount] = useState(0);
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const replyToRef = useRef<Message | null>(null);
+  useEffect(() => {
+    replyToRef.current = replyTo;
+  }, [replyTo]);
   const partner = chat.partner;
+  const me = user?._id || "";
+  const [reactionMenu, setReactionMenu] = useState<{
+    messageId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearLongPress = () => {
+    if (longPressTimer.current) clearTimeout(longPressTimer.current);
+    longPressTimer.current = null;
+  };
+  useEffect(() => () => clearLongPress(), []);
+
+  // Close the long-press picker on outside tap or Escape.
+  useEffect(() => {
+    if (!reactionMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement).closest("[data-reaction-menu]"))
+        setReactionMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setReactionMenu(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [reactionMenu]);
   const online =
     !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+  const menuMessage = reactionMenu
+    ? messages.find((m) => m._id === reactionMenu.messageId)
+    : null;
 
   const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
     const el = bottomRef.current;
@@ -88,6 +137,23 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     el.scrollTo({ top: el.scrollHeight, behavior });
     stickToBottom.current = true;
     setNewMessageCount(0);
+  };
+
+  // Reply preview tap: jump to the original message, or load older pages until it is on screen.
+  const scrollToMessage = async (id: string) => {
+    const el = bottomRef.current;
+    if (!el) return;
+    let found = el.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+    while (!found && hasMore && !loadingOlder && !loading) {
+      const added = await loadOlder();
+      if (!added) break;
+      found = el.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+    }
+    if (!found) return;
+    found.scrollIntoView({ behavior: "smooth", block: "center" });
+    found.classList.add("reply-highlight");
+    const target = found;
+    window.setTimeout(() => target.classList.remove("reply-highlight"), 1200);
   };
 
   const insertEmoji = (emoji: string) => {
@@ -104,6 +170,31 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
       el.focus();
       el.setSelectionRange(cursor, cursor);
     });
+  };
+
+  // Hover shows the quick picker; on touch, a long-press (or right-click) opens the same emoji choices in a popup.
+  const openReactionMenu = (id: string, x: number, y: number) => {
+    clearLongPress();
+    setReactionMenu({
+      messageId: id,
+      x: Math.max(8, Math.min(x, window.innerWidth - 232)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 150)),
+    });
+  };
+  const onMessageTouchStart = (id: string) => (e: React.TouchEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    clearLongPress();
+    longPressTimer.current = setTimeout(
+      () => openReactionMenu(id, touch.clientX, touch.clientY),
+      450,
+    );
+  };
+  const onMessageContextMenu = (id: string) => (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    openReactionMenu(id, e.clientX, e.clientY);
   };
 
   // Follow new messages, unless the reader scrolled up (their own messages always scroll down).
@@ -217,7 +308,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
         if (blob.size === 0) return;
         if (sendWhenStoppedRef.current) {
           sendWhenStoppedRef.current = false;
-          sendFiles(blob, "audio");
+          const replyToId = replyToRef.current?._id || null;
+          sendFiles(blob, "audio", replyToId);
+          setReplyTo(null);
           return;
         }
         setAudioBlob(blob);
@@ -298,8 +391,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   const sendAudioMessage = () => {
     if (!audioBlob) return;
     onClose();
-    sendFiles(audioBlob, "audio");
+    const replyToId = replyTo?._id || null;
+    sendFiles(audioBlob, "audio", replyToId);
     setAudioUrl(null);
+    setReplyTo(null);
   };
 
   // Stop the microphone if the page closes mid-recording
@@ -316,7 +411,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   ) => {
     const files = e.target?.files ? Array.from(e.target.files) : [];
     e.target.value = "";
-    sendFiles(files, key);
+    const replyToId = replyTo?._id || null;
+    if (files.length) {
+      sendFiles(files, key, replyToId);
+      setReplyTo(null);
+    }
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -343,7 +442,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     setStagedFiles((prev) => prev.filter((f) => f.id !== id));
   };
 
-  const sendStagedFiles = () => {
+  const sendStagedFiles = (replyToId?: string | null) => {
     if (stagedFiles.length === 0) return;
     const files = stagedFiles.map((f) => f.file);
     stagedFiles.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
@@ -353,17 +452,22 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     const others = files.filter(
       (f) => !f.type.startsWith("image/") && !f.type.startsWith("video/"),
     );
-    if (images.length) sendFiles(images, "Images");
-    if (videos.length) sendFiles(videos, "Videos");
-    if (others.length) sendFiles(others, "Files");
+    if (images.length) sendFiles(images, "Images", replyToId);
+    if (videos.length) sendFiles(videos, "Videos", replyToId);
+    if (others.length) sendFiles(others, "Files", replyToId);
   };
 
   const handleEnterSend = () => {
-    sendStagedFiles();
+    const replying = replyTo;
+    const hadStaged = stagedFiles.length > 0;
+    sendStagedFiles(replying?._id || null);
     if (newMessage.trim()) {
-      send(newMessage);
+      send(newMessage, replying);
       setNewMessage("");
+      setReplyTo(null);
       messageInputRef.current?.focus();
+    } else if (hadStaged) {
+      setReplyTo(null);
     }
   };
 
@@ -451,6 +555,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
             div::-webkit-scrollbar-thumb:hover {
                 background: #7a1a7e;
             }
+            .reply-highlight > div {
+                outline: 2px solid #641368;
+                outline-offset: 2px;
+                border-radius: 12px;
+            }
           `,
           }}
         />
@@ -482,18 +591,48 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
               const continuesGroup =
                 !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
               const showTail = !continuesGroup;
+              const canReact = msg.status !== "sending" && msg.status !== "failed";
               return (
                 <div
-                  className={`flex ${isUserMessage ? "justify-end" : "justify-start"} ${continuesGroup ? "!mt-1" : ""}`}
+                  className={`group flex ${isUserMessage ? "justify-end" : "justify-start"} ${continuesGroup ? "!mt-1" : ""}`}
+                  data-message-id={msg._id}
                   key={msg._id}
+                  onTouchStart={onMessageTouchStart(msg._id)}
+                  onTouchEnd={clearLongPress}
+                  onTouchMove={clearLongPress}
+                  onContextMenu={onMessageContextMenu(msg._id)}
                 >
                   <div
-                    className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+                    className={`flex max-w-[85%] flex-col ${isUserMessage ? "items-end" : "items-start"} lg:max-w-2xl`}
+                  >
+                  <div
+                    className={`relative w-full rounded-xl border px-4 py-3 shadow-sm ${
                       isUserMessage
                         ? "border-[#FFE1FE] bg-[#FFE1FE] text-black"
                         : "border-gray-200 bg-white text-gray-900"
                     } ${showTail ? (isUserMessage ? "rounded-tr-none" : "rounded-tl-none") : ""}`}
                   >
+                    {canReact && (
+                      <div className="absolute -top-8 left-0 z-10 hidden items-center gap-0.5 rounded-full border border-gray-200 bg-white p-1 shadow group-hover:flex group-focus-within:flex">
+                        {QUICK_REACTIONS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            aria-label={`React ${emoji}`}
+                            onClick={() => void toggleReaction(msg._id, emoji)}
+                            className={`flex h-6 w-6 items-center justify-center rounded-full text-sm hover:bg-purple-100 ${
+                              msg.reactions?.some(
+                                (r) => r.emoji === emoji && r.users.includes(me),
+                              )
+                                ? "bg-purple-100 ring-1 ring-[#641368]"
+                                : ""
+                            }`}
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
                     {showTail &&
                       (isUserMessage ? (
@@ -526,6 +665,28 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                           />
                         </svg>
                       ))}
+                    {msg.replyTo && (
+                      <button
+                        type="button"
+                        onClick={() => void scrollToMessage(msg.replyTo!._id)}
+                        className={`mb-2 block w-full rounded-md border-l-4 px-2 py-1.5 text-left text-xs transition ${isUserMessage ? "border-[#641368] bg-white/60 hover:bg-white" : "border-gray-300 bg-gray-50 hover:bg-gray-100"}`}
+                        title="Jump to the original message"
+                      >
+                        <span className="block font-semibold text-[#641368]">
+                          {msg.replyTo.sender === user?._id
+                            ? "You"
+                            : partner?.name || "User"}
+                        </span>
+                        <span className="block truncate text-gray-600">
+                          {msg.replyTo.deleted
+                            ? "Message deleted"
+                            : msg.replyTo.content?.trim() ||
+                              (msg.replyTo.attachments?.length
+                                ? `Attachment${msg.replyTo.attachments.length > 1 ? "s" : ""}`
+                                : "Message")}
+                        </span>
+                      </button>
+                    )}
                     {msg.attachments?.map((attachment, index) => (
                       <div className="mb-2 max-w-[100%]" key={index}>
                         <RenderAttachment
@@ -546,6 +707,29 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                       className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? "text-black/60" : "text-gray-400"}`}
                     >
                       <span>{formatClock(msg.createdAt)}</span>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Reply to this message"
+                            title="Reply"
+                            className="-my-1 rounded p-1 text-gray-500 hover:bg-black/5"
+                          >
+                            <Reply className="h-3.5 w-3.5" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent side="top" align="end" className="w-32 rounded-lg p-1 text-sm">
+                          <DropdownMenuItem
+                            className="cursor-pointer gap-2 rounded px-2 py-1.5"
+                            onSelect={() => {
+                              setReplyTo(msg);
+                              messageInputRef.current?.focus();
+                            }}
+                          >
+                            <Reply size={16} /> Reply
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                       {isUserMessage && (
                         <span>
                           {msg.status === "sending" && (
@@ -572,6 +756,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                         </span>
                       )}
                     </p>
+                  </div>
+                  {!!msg.reactions?.length && (
+                    <div className={`mt-1 flex flex-wrap gap-1 ${isUserMessage ? "justify-end" : "justify-start"}`}>
+                      {msg.reactions.map((r) => {
+                        const mine = r.users.includes(me);
+                        return (
+                          <button
+                            key={r.emoji}
+                            type="button"
+                            aria-label={`${r.emoji} ${r.count}${mine ? ", remove your reaction" : ", add reaction"}`}
+                            title={
+                              mine
+                                ? "Remove your reaction"
+                                : `React with ${r.emoji}`
+                            }
+                            onClick={() => void toggleReaction(msg._id, r.emoji)}
+                            className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition ${
+                              mine
+                                ? "border-[#641368] bg-purple-100 text-[#641368]"
+                                : "border-gray-200 bg-white text-gray-600 hover:bg-purple-50"
+                            }`}
+                          >
+                            <span>{r.emoji}</span>
+                            <span className="font-semibold">{r.count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   </div>
                 </div>
               );
@@ -670,6 +883,26 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
           onChange={(e) => fileChangeHandler(e, "Videos")}
           ref={videoRef}
         />
+        {replyTo && (
+          <div className="mb-2 flex items-start justify-between gap-2 rounded-lg border-l-4 border-[#641368] bg-purple-50 px-3 py-2 text-sm">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#641368]">
+                Replying to {replyTo.sender === user?._id ? "yourself" : (partner?.name || "User")}
+              </p>
+              <p className="truncate text-gray-600">
+                {replyTo.content?.trim() || (replyTo.attachments?.length ? `Attachment${replyTo.attachments.length > 1 ? "s" : ""}` : "Message")}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel reply"
+              onClick={() => setReplyTo(null)}
+              className="shrink-0 rounded p-1 text-gray-500 hover:bg-purple-100"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         {stagedFiles.length > 0 && (
           <div className="mb-2 flex gap-2 overflow-x-auto px-1 pb-1">
             {stagedFiles.map(({ id, file, preview }) => (
@@ -835,6 +1068,56 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
           }
         />
       </div>
+
+      {/* Long-press reaction picker */}
+      {reactionMenu && (
+        <div
+          data-reaction-menu
+          role="menu"
+          aria-label="Pick a reaction"
+          className="fixed z-[300] w-56 rounded-xl border border-purple-100 bg-white p-2 shadow-xl"
+          style={{ left: reactionMenu.x, top: reactionMenu.y }}
+        >
+          <p className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wide text-purple-700">
+            React
+          </p>
+          <div className="flex flex-wrap gap-1">
+            {MORE_REACTIONS.map((emoji) => {
+              const mine = menuMessage?.reactions?.some(
+                (r) => r.emoji === emoji && r.users.includes(me),
+              );
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  role="menuitem"
+                  aria-label={`React ${emoji}`}
+                  onClick={() => {
+                    void toggleReaction(reactionMenu.messageId, emoji);
+                    setReactionMenu(null);
+                  }}
+                  className={`flex h-9 w-9 items-center justify-center rounded-lg text-xl hover:bg-purple-100 ${
+                    mine ? "bg-purple-100 ring-1 ring-[#641368]" : ""
+                  }`}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              void toggleReaction(reactionMenu.messageId, "");
+              setReactionMenu(null);
+            }}
+            className="mt-1 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-red-600 hover:bg-red-50"
+          >
+            <X size={15} /> Remove my reaction
+          </button>
+        </div>
+      )}
 
       {/* Voice Message Preview Modal */}
       <Dialog open={isOpen}>

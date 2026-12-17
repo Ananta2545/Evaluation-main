@@ -8,7 +8,7 @@ import { toast } from "sonner";
 
 const SEND_TIMEOUT_MS = 10_000;
 
-type Pending = { text: string };
+type Pending = { text: string; replyTo?: string | null };
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
@@ -149,6 +149,55 @@ export const useConversation = (chatId: string) => {
     setPartnerTyping(false);
   });
 
+  useSocketEvent<Message>("messageReaction", (msg) => {
+    if (msg.chat !== chatId) return;
+    setMessages((prev) => mergeMessages(prev, [msg]));
+  });
+
+  /** Set, change or remove my reaction on a message (empty emoji removes it). */
+  const toggleReaction = useCallback(
+    async (messageId: string, emoji: string) => {
+      try {
+        if (socket) {
+          const res = await new Promise<{
+            ok: boolean;
+            message?: Message;
+            error?: string;
+          }>((resolve) => {
+            socket
+              .timeout(SEND_TIMEOUT_MS)
+              .emit(
+                "reactToMessage",
+                { chatId, messageId, emoji },
+                (
+                  err: Error | null,
+                  answer?: { ok: boolean; message?: Message; error?: string },
+                ) =>
+                  resolve(
+                    err
+                      ? { ok: false, error: "Could not save the reaction" }
+                      : answer || { ok: false },
+                  ),
+              );
+          });
+          if (!res.ok) {
+            toast.error(res.error || "Could not save the reaction");
+            return;
+          }
+          if (res.message) setMessages((prev) => mergeMessages(prev, [res.message!]));
+          return;
+        }
+        const { data } = await api.put(`/messages/${messageId}/reaction`, {
+          emoji,
+        });
+        setMessages((prev) => mergeMessages(prev, [data.message as Message]));
+      } catch (err) {
+        toast.error(errorMessage(err, "Could not save the reaction"));
+      }
+    },
+    [socket, chatId],
+  );
+
   useSocketEvent<{
     chatId: string;
     messageIds: string[];
@@ -178,13 +227,13 @@ export const useConversation = (chatId: string) => {
   useEffect(() => () => clearTimeout(typingTimer.current), []);
 
   const emitText = useCallback(
-    (id: string, text: string) => {
+    (id: string, text: string, replyTo?: string | null) => {
       if (!socket) return setStatus(id, "failed");
       socket
         .timeout(SEND_TIMEOUT_MS)
         .emit(
           "newMessage",
-          { chatId, message: text, _id: id },
+          { chatId, message: text, _id: id, replyTo: replyTo || null },
           (err: Error | null, res?: { ok: boolean }) => {
             if (err || !res?.ok) setStatus(id, "failed", ["sending"]);
           },
@@ -197,13 +246,14 @@ export const useConversation = (chatId: string) => {
   const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
   const sendFiles = useCallback(
-    async (files: File[] | Blob, type: string) => {
+    async (files: File[] | Blob, type: string, replyToId?: string | null) => {
       const list = Array.isArray(files) ? files : [files];
       if (!list.length) return;
       if (Array.isArray(files) && files.length > 5)
         return toast.info(`You can only send up to 5 ${type} at a time.`);
       const form = new FormData();
       form.append("chatId", chatId);
+      if (replyToId) form.append("replyTo", replyToId);
       if (Array.isArray(files)) files.forEach((f) => form.append("files", f));
       else {
         // A voice note: named after the format the browser recorded, so it plays everywhere
@@ -238,7 +288,7 @@ export const useConversation = (chatId: string) => {
   );
 
   const send = useCallback(
-    (text: string) => {
+    (text: string, replyTo?: { _id: string; sender: string; content: string; attachments?: any[]; deleted?: boolean } | null) => {
       const content = text.trim();
       if (!content) return;
       const id = makeMessageId();
@@ -250,12 +300,13 @@ export const useConversation = (chatId: string) => {
             sender: me,
             content,
             status: "sending",
+            replyTo: replyTo || null,
             createdAt: new Date().toISOString(),
-          },
+          } as any,
         ]),
       );
-      pending.current.set(id, { text: content });
-      emitText(id, content);
+      pending.current.set(id, { text: content, replyTo: replyTo?._id || null });
+      emitText(id, content, replyTo?._id || null);
       clearTimeout(typingTimer.current);
       socket?.emit("stopTyping", { chatId });
     },
@@ -267,7 +318,7 @@ export const useConversation = (chatId: string) => {
       const p = pending.current.get(id);
       if (!p) return;
       setStatus(id, "sending");
-      emitText(id, p.text);
+      emitText(id, p.text, p.replyTo || null);
     },
     [setStatus, emitText],
   );
@@ -298,6 +349,7 @@ export const useConversation = (chatId: string) => {
     send,
     sendFiles,
     retry,
+    toggleReaction,
     notifyTyping,
     hasMore,
     loadingOlder,
