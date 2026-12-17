@@ -1,10 +1,10 @@
 const Message = require('../models/message.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { requireChatFor } = require('../utils/chatAccess');
+const { isId, requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, setReaction } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +57,25 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+const findReactionChat = async (messageId, userId) => {
+	if (!isId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const msg = await Message.findById(messageId, { chat: 1 }).lean();
+	if (!msg) throw new HttpError(404, 'Message not found');
+	return requireChatFor(msg.chat, userId);
+};
+
+// PUT /api/messages/:messageId/reaction { emoji }: set or replace my reaction; pass null or "" to remove
+const reactToMessage = asyncHandler(async (req, res) => {
+	const chat = await findReactionChat(req.params.messageId, req.user._id);
+	const result = await setReaction({ chat, messageId: req.params.messageId, userId: req.user._id, emoji: req.body?.emoji });
+	res.json({ success: true, ...result });
+});
+
+// DELETE /api/messages/:messageId/reaction: remove my reaction
+const removeReaction = asyncHandler(async (req, res) => {
+	const chat = await findReactionChat(req.params.messageId, req.user._id);
+	const result = await setReaction({ chat, messageId: req.params.messageId, userId: req.user._id, emoji: null });
+	res.json({ success: true, ...result });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage, removeReaction };
