@@ -8,6 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
+import { EmojiPicker } from '~/components/emoji/EmojiPicker';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
@@ -17,6 +18,7 @@ import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { insertAtCursor } from '~/utils/insertAtCursor';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -36,6 +38,24 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const [newMessage, setNewMessage] = useState('');
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
+
+	// ---- Emoji ----
+	// A controlled textarea jumps its cursor to the end when the value changes, so put it back after the render
+	const pendingCursor = useRef<number | null>(null);
+	useLayoutEffect(() => {
+		if (pendingCursor.current === null) return;
+		messageInputRef.current?.setSelectionRange(pendingCursor.current, pendingCursor.current);
+		pendingCursor.current = null;
+	}, [newMessage]);
+
+	const insertEmoji = (emoji: string) => {
+		const input = messageInputRef.current;
+		if (!input) return;
+		const next = insertAtCursor(newMessage, emoji, input.selectionStart, input.selectionEnd);
+		pendingCursor.current = next.cursor;
+		setNewMessage(next.value);
+		notifyTyping();
+	};
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
@@ -419,6 +439,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 									</DropdownMenuItem>
 								</DropdownMenuContent>
 							</DropdownMenu>
+							{!recording && <EmojiPicker onSelect={insertEmoji} onReturnFocus={() => messageInputRef.current?.focus()} disabled={!partner} />}
 							{recording && (
 								<>
 									<Button variant='ghost' size='icon' type='button' aria-label='Discard recording' title='Discard recording' onClick={cancelRecording} className={`${composerIconClass} text-red-500 hover:text-red-600`}>
