@@ -32,4 +32,14 @@ export const makeMessageId = () => {
 	return timestamp + random;
 };
 
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+export const canEditMessage = (msg: Message, userId?: string, now = Date.now()) =>
+	!!userId &&
+	msg.sender === userId &&
+	msg.status !== 'sending' &&
+	msg.status !== 'failed' &&
+	!!msg.content?.trim() &&
+	now - new Date(msg.createdAt).getTime() <= EDIT_WINDOW_MS;
+
 export const previewOf = (content?: string, hasAttachments?: boolean) => content || (hasAttachments ? '📎 Attachment' : '');

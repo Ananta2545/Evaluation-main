@@ -94,6 +94,11 @@ export const useConversation = (chatId: string) => {
 		setPartnerTyping(false);
 	});
 
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat !== chatId) return;
+		setMessages((prev) => mergeMessages(prev, [msg]));
+	});
+
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
@@ -174,6 +179,20 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	const editMessage = useCallback(async (messageId: string, content: string) => {
+		const trimmed = content.trim();
+		if (!trimmed) return null;
+		try {
+			const { data } = await api.patch(`/messages/${messageId}`, { content: trimmed });
+			const updated = data.message as Message;
+			setMessages((prev) => mergeMessages(prev, [updated]));
+			return updated;
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not edit message'));
+			throw err;
+		}
+	}, []);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +210,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, editMessage, notifyTyping };
 };
