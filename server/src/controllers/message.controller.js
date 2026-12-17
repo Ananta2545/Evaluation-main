@@ -1,14 +1,16 @@
+const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const Star = require('../models/star.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
-const { requireChatFor } = require('../utils/chatAccess');
+const { isId, findChatFor, requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const MAX_FORWARD_TARGETS = 5;
 
 // GET /api/messages/:chatId?limit=50&before=<messageId>
 // Returns one page of messages, oldest first. `before` is the id of the oldest message you already have: pass it to get
@@ -62,4 +64,44 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// POST /api/messages/:messageId/forward { targets: [{ chatId, id }] }
+// Sends a copy to each target chat. Everything is checked before anything is sent, so one bad target means no copy goes
+// anywhere. Each `id` is made by the sender's app, so a retry with the same ids never sends a copy twice.
+const forwardMessage = asyncHandler(async (req, res) => {
+	const me = req.user._id;
+	if (!isId(req.params.messageId)) throw new HttpError(400, 'Invalid message id');
+	const { targets } = req.body;
+	if (!Array.isArray(targets) || targets.length < 1 || targets.length > MAX_FORWARD_TARGETS) {
+		throw new HttpError(400, `Pick between 1 and ${MAX_FORWARD_TARGETS} chats`);
+	}
+	const chatIds = targets.map((target) => target?.chatId);
+	const ids = targets.map((target) => target?.id);
+	const allIds = [...chatIds, ...ids].every((v) => isId(v));
+	if (!allIds || new Set(chatIds).size !== targets.length || new Set(ids).size !== targets.length) {
+		throw new HttpError(400, 'Invalid forward targets');
+	}
+
+	const source = await Message.findById(req.params.messageId).lean();
+	if (!source || !(await findChatFor(source.chat, me))) throw new HttpError(404, 'Message not found');
+
+	// Every target must be one of my chats
+	const chats = await Chat.find({ _id: { $in: chatIds }, participants: me });
+	if (chats.length !== targets.length) throw new HttpError(404, 'Chat not found');
+
+	// An id that is already saved is only fine as a retry: my message, in that same chat
+	const chatOfId = new Map(targets.map((target) => [target.id, target.chatId]));
+	const existing = await Message.find({ _id: { $in: ids } }, { sender: 1, chat: 1 }).lean();
+	if (existing.some((m) => String(m.sender) !== String(me) || String(m.chat) !== chatOfId.get(String(m._id)))) {
+		throw new HttpError(409, 'Message id already used');
+	}
+
+	const chatById = new Map(chats.map((c) => [String(c._id), c]));
+	const sent = [];
+	for (const { chatId, id } of targets) {
+		const { dto } = await createMessage({ chat: chatById.get(chatId), senderId: me, id, content: source.content, attachments: source.attachments, forwarded: true });
+		sent.push(dto);
+	}
+	res.status(201).json({ success: true, messages: sent });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, forwardMessage };

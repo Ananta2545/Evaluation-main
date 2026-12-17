@@ -28,6 +28,7 @@ router.get('/messages/starred', isLoggedIn, stars.listStarred);
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);
+router.post('/messages/:messageId/forward', isLoggedIn, messages.forwardMessage);
 router.put('/messages/:messageId/star', isLoggedIn, stars.starMessage);
 router.delete('/messages/:messageId/star', isLoggedIn, stars.unstarMessage);
 

@@ -89,3 +89,63 @@ test('starred list pages newest first and survives an unstar of the cursor', asy
 	assert.equal((await t.api('GET', `/messages/starred?before=${encodeURIComponent(last.starredAt)}`, { token: ann.token })).status, 400);
 	assert.equal((await t.api('GET', `/messages/starred?before=nope&beforeId=${last.starId}`, { token: ann.token })).status, 400);
 });
+
+const fwd = (token, messageId, targets) => t.api('POST', `/messages/${messageId}/forward`, { token, body: { targets } });
+const src = '65f100000000000000000001'; // "hi", Ann's message in ab
+
+test('forwarding to two chats delivers live with forwarded: true', async () => {
+	const [b, c] = [await t.socketFor(bob.token), await t.socketFor(cat.token)];
+	const [gotB, gotC] = [t.waitFor(b, 'newMessageReceived'), t.waitFor(c, 'newMessageReceived')];
+	const res = await fwd(ann.token, src, [{ chatId: ab, id: '65f100000000000000000021' }, { chatId: ac, id: '65f100000000000000000022' }]);
+	assert.equal(res.status, 201);
+	assert.equal(res.body.messages.length, 2);
+	const [mb, mc] = await Promise.all([gotB, gotC]);
+	assert.equal(mb.forwarded, true);
+	assert.equal(mc.forwarded, true);
+	assert.equal(mc.content, 'hi');
+	assert.equal(mc.sender, ann.user._id);
+});
+
+test('a retried forward with the same ids makes no second copy', async () => {
+	const res = await fwd(ann.token, src, [{ chatId: ac, id: '65f100000000000000000022' }]);
+	assert.equal(res.status, 201);
+	const { body } = await t.api('GET', `/messages/${ac}`, { token: ann.token });
+	assert.equal(body.messages.filter((m) => m._id === '65f100000000000000000022').length, 1);
+});
+
+test('one target chat I am not in rejects the whole forward', async () => {
+	const res = await fwd(ann.token, src, [{ chatId: ac, id: '65f100000000000000000031' }, { chatId: bc, id: '65f100000000000000000032' }]);
+	assert.equal(res.status, 404);
+	const { body } = await t.api('GET', `/messages/${ac}`, { token: ann.token });
+	assert.equal(body.messages.some((m) => m._id === '65f100000000000000000031'), false);
+});
+
+test('forwarding from a chat I am not in is refused', async () => {
+	assert.equal((await fwd(ann.token, '65f100000000000000000002', [{ chatId: ac, id: '65f100000000000000000033' }])).status, 404);
+});
+
+test('bad target lists are refused', async () => {
+	const six = Array.from({ length: 6 }, (_, i) => ({ chatId: ac, id: `65f1000000000000000000${40 + i}` }));
+	assert.equal((await fwd(ann.token, src, six)).status, 400);
+	assert.equal((await fwd(ann.token, src, [])).status, 400);
+	assert.equal((await fwd(ann.token, src, 'x')).status, 400);
+	assert.equal((await fwd(ann.token, src, [{ chatId: ac, id: '65f100000000000000000050' }, { chatId: ac, id: '65f100000000000000000051' }])).status, 400);
+	assert.equal((await fwd(ann.token, src, [{ chatId: { $ne: null }, id: '65f100000000000000000052' }])).status, 400);
+});
+
+test('a target id that belongs to another chat is refused', async () => {
+	assert.equal((await fwd(ann.token, src, [{ chatId: ac, id: '65f100000000000000000021' }])).status, 409);
+});
+
+test('a forwarded attachment points at the same file', async () => {
+	const form = new FormData();
+	form.append('chatId', ab);
+	form.append('id', '65f100000000000000000060');
+	form.append('files', new Blob(['hello'], { type: 'text/plain' }), 'note.txt');
+	const up = await fetch(`${t.url}/api/messages/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${ann.token}` }, body: form });
+	const original = (await up.json()).message;
+	const res = await fwd(ann.token, original._id, [{ chatId: ac, id: '65f100000000000000000061' }]);
+	assert.equal(res.status, 201);
+	assert.equal(res.body.messages[0].attachments[0].url, original.attachments[0].url);
+	assert.equal(res.body.messages[0].forwarded, true);
+});
