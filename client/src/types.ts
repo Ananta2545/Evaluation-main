@@ -27,6 +27,7 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	editedAt?: string;
 }
 
 export interface Partner extends User {
