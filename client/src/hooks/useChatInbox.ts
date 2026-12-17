@@ -1,37 +1,95 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { ChatSummary, Message, MessageStatus } from '~/types';
+import { listOutbox, subscribeOutbox, type OutboxItem } from '~/utils/outbox';
 
 export const INBOX_KEY = ['chats'];
+
+const inboxCacheKey = (userId: string) => `vedaz-chat-inbox:${userId}`;
+
+const readCachedInbox = (userId: string): ChatSummary[] | undefined => {
+	try {
+		const raw = localStorage.getItem(inboxCacheKey(userId));
+		return raw ? (JSON.parse(raw) as ChatSummary[]) : undefined;
+	} catch {
+		return undefined;
+	}
+};
+
+const writeCachedInbox = (userId: string, chats: ChatSummary[]) => {
+	try {
+		localStorage.setItem(inboxCacheKey(userId), JSON.stringify(chats));
+	} catch {
+		/* storage unavailable */
+	}
+};
 
 const byLatest = (a: ChatSummary, b: ChatSummary) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
 const isVisible = () => document.visibilityState === 'visible';
 
 /**
  * The chat list: every chat with its last message and unread count, kept up to date by the live socket events.
- * It also answers the other side: a message that arrives is reported "delivered" (my app has it), or "read" when
- * its chat is open on screen right now.
+ * Caches chats per user so reloading while offline keeps chats accessible, and overlays pending outbox messages
+ * so previews update immediately even without a connection.
  */
 export const useChatInbox = (openChatId?: string) => {
 	const { user } = useAuth();
-	const { socket } = useSocket();
+	const { socket, connected } = useSocket();
 	const queryClient = useQueryClient();
 	const openRef = useRef(openChatId);
 	openRef.current = openChatId;
+	const userId = user?._id ?? '';
+	const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
 
 	const query = useQuery({
 		queryKey: INBOX_KEY,
-		queryFn: async () => (await api.get('/chats')).data.chats as ChatSummary[],
+		queryFn: async () => {
+			const chats = (await api.get('/chats')).data.chats as ChatSummary[];
+			if (userId) writeCachedInbox(userId, chats);
+			return chats;
+		},
+		initialData: () => (userId ? readCachedInbox(userId) : undefined),
+		initialDataUpdatedAt: 0,
 		enabled: !!user,
 		refetchOnWindowFocus: false,
 	});
 
+	// Refresh inbox when coming back online
+	useEffect(() => {
+		if (connected && user) void queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+	}, [connected, user, queryClient]);
+
+	// Keep pending outbox items synced so the chat list preview reflects queued offline messages
+	useEffect(() => {
+		let active = true;
+		if (!userId) {
+			setOutboxItems([]);
+			return;
+		}
+		const sync = () => {
+			void listOutbox(userId).then((items) => {
+				if (active) setOutboxItems(items);
+			});
+		};
+		sync();
+		const unsubscribe = subscribeOutbox(sync);
+		return () => {
+			active = false;
+			unsubscribe();
+		};
+	}, [userId]);
+
 	const update = useCallback(
-		(fn: (chats: ChatSummary[]) => ChatSummary[]) => queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev) => fn(prev ?? [])),
-		[queryClient]
+		(fn: (chats: ChatSummary[]) => ChatSummary[]) =>
+			queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev) => {
+				const next = fn(prev ?? []);
+				if (userId) writeCachedInbox(userId, next);
+				return next;
+			}),
+		[queryClient, userId]
 	);
 
 	/** A chat's unread badge goes away (the chat was opened) */
@@ -79,10 +137,44 @@ export const useChatInbox = (openChatId?: string) => {
 		)
 	);
 
+	// keep cached partner online flag in sync with live presence events
+	useSocketEvent<{ userId: string; online: boolean }>('isOnline', ({ userId: id, online }) =>
+		update((chats) => chats.map((c) => (c.partner?._id === id ? { ...c, partner: { ...c.partner, online } } : c)))
+	);
+
 	// the chat on screen has no unread messages
 	useEffect(() => {
 		if (openChatId) clearUnread(openChatId);
 	}, [openChatId, query.data, clearUnread]);
 
-	return { chats: query.data ?? [], loading: query.isLoading, error: query.error, clearUnread };
+	// Overlay latest queued outbox message per chat onto the inbox preview
+	const chats = useMemo(() => {
+		const base = query.data ?? [];
+		if (!outboxItems.length) return base;
+		const latestByChat = new Map<string, OutboxItem>();
+		for (const item of outboxItems) latestByChat.set(item.chatId, item);
+		return base
+			.map((chat) => {
+				const pending = latestByChat.get(chat._id);
+				if (!pending) return chat;
+				const currentMs = new Date(chat.lastActivityAt).getTime() || 0;
+				const pendingMs = new Date(pending.createdAt).getTime() || 0;
+				if (pendingMs < currentMs && chat.lastMessage) return chat;
+				return {
+					...chat,
+					lastActivityAt: pending.createdAt,
+					lastMessage: {
+						_id: pending._id,
+						content: pending.content,
+						hasAttachments: !!pending.files?.length,
+						senderId: pending.userId,
+						status: pending.status,
+						createdAt: pending.createdAt,
+					},
+				};
+			})
+			.sort(byLatest);
+	}, [query.data, outboxItems]);
+
+	return { chats, loading: query.isLoading, error: query.error, clearUnread };
 };

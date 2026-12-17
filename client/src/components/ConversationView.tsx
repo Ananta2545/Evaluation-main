@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, WifiOff } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -25,8 +25,8 @@ const personPic = '/assets/person.jpg';
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
-	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { connected, onlineUsers } = useSocket();
+	const { messages, uploads, loading, error, partnerTyping, queuedCount, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -240,6 +240,20 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				</div>
 			</div>
 
+			{!connected ? (
+				<div role='status' className='flex flex-shrink-0 items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800'>
+					<WifiOff className='h-3.5 w-3.5 shrink-0' />
+					<span>
+						Offline{queuedCount > 0 ? ` · ${queuedCount} message${queuedCount > 1 ? 's' : ''} queued` : ' · Messages will send when you reconnect'}
+					</span>
+				</div>
+			) : queuedCount > 0 ? (
+				<div role='status' className='flex flex-shrink-0 items-center justify-center gap-2 border-b border-purple-100 bg-purple-50 px-3 py-1.5 text-xs font-medium text-[#641368]'>
+					<LoaderCircle className='h-3.5 w-3.5 shrink-0 animate-spin' />
+					<span>Sending {queuedCount} queued message{queuedCount > 1 ? 's' : ''}…</span>
+				</div>
+			) : null}
+
 			<div
 				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
 				ref={bottomRef}
@@ -312,7 +326,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
+													{msg.status === 'sending' && <Clock aria-label='Sending' className='inline h-3 w-3 text-gray-500' />}
 													{msg.status === 'failed' && (
 														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
 															Not sent, tap to retry
@@ -404,7 +418,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										<MdAttachFile />
 									</Button>
 								</DropdownMenuTrigger>
-								<DropdownMenuContent side='top' align='start' className='w-44 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+								<DropdownMenuContent side='top' align='start' className='z-[110] w-44 rounded-xl border-gray-200 p-1.5 shadow-lg'>
 									<DropdownMenuItem onSelect={() => setTimeout(() => imageRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
 										<MdImage size={18} className='text-purple-600' />
 										Photo
