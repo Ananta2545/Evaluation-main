@@ -1,7 +1,9 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const rateLimit = require('express-rate-limit');
 const { isLoggedIn } = require('../middleware/auth');
 const { attachmentUpload } = require('../middleware/upload');
+const { isRedisReady } = require('../socket/realtime');
 const auth = require('../controllers/auth.controller');
 const users = require('../controllers/user.controller');
 const chats = require('../controllers/chat.controller');
@@ -10,7 +12,12 @@ const messages = require('../controllers/message.controller');
 const router = express.Router();
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 50, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many attempts, try again later' } });
 
-router.get('/health', (_req, res) => res.json({ ok: true }));
+router.get('/health', (_req, res) => {
+	const mongoOk = mongoose.connection.readyState === 1;
+	const redisOk = isRedisReady();
+	const ok = mongoOk && redisOk;
+	res.status(ok ? 200 : 503).json({ ok });
+});
 
 router.post('/auth/register', authLimiter, auth.register);
 router.post('/auth/login', authLimiter, auth.login);
