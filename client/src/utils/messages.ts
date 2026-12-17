@@ -20,7 +20,8 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 			continue;
 		}
 		const status = rankOf(existing.status) > rankOf(m.status) ? existing.status : m.status;
-		byId.set(id, { ...existing, ...m, status });
+		// A copy without reactions (an optimistic bubble, an older payload) must not wipe known ones
+		byId.set(id, { ...existing, ...m, status, reactions: m.reactions ?? existing.reactions });
 	}
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };

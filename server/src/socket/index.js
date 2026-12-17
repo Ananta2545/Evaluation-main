@@ -23,6 +23,7 @@ const partnerIdsOf = async (userId) => {
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
+ *   messageReaction { chatId, messageId, reactions } a reaction was added/changed/removed (to both people's apps; sent by the REST reaction routes)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
