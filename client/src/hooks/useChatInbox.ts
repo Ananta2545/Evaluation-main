@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { ChatSummary, Message, MessageStatus } from '~/types';
+import type { ChatSummary, Message, MessageStatus, ProfileUpdatedPayload } from '~/types';
 
 export const INBOX_KEY = ['chats'];
 
@@ -78,6 +78,16 @@ export const useChatInbox = (openChatId?: string) => {
 			chats.map((c) => (c._id === chatId && c.lastMessage?._id && messageIds.includes(c.lastMessage._id) ? { ...c, lastMessage: { ...c.lastMessage, status } } : c))
 		)
 	);
+
+	// a chat partner updated their name, about, or avatar
+	useSocketEvent<ProfileUpdatedPayload>('profileUpdated', (updated) => {
+		const patchPartner = (chat: ChatSummary): ChatSummary =>
+			chat.partner?._id === updated._id
+				? { ...chat, partner: { ...chat.partner, name: updated.name, avatarUrl: updated.avatarUrl, about: updated.about } }
+				: chat;
+		update((chats) => chats.map(patchPartner));
+		queryClient.setQueriesData<ChatSummary>({ queryKey: ['chat'] }, (prev) => (prev ? patchPartner(prev) : prev));
+	});
 
 	// the chat on screen has no unread messages
 	useEffect(() => {

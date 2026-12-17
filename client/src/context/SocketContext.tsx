@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { SERVER_URL } from '~/lib/api';
+import type { ProfileUpdatedPayload } from '~/types';
 import { useAuth } from './AuthContext';
 
 interface SocketValue {
@@ -13,7 +14,7 @@ interface SocketValue {
 const SocketContext = createContext<SocketValue>({ socket: null, connected: false, onlineUsers: new Set() });
 
 export const SocketProvider = ({ children }: { children: ReactNode }) => {
-	const { token, user } = useAuth();
+	const { token, user, updateUser } = useAuth();
 	const [socket, setSocket] = useState<Socket | null>(null);
 	const [connected, setConnected] = useState(false);
 	const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
@@ -32,6 +33,16 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
 				return next;
 			})
 		);
+		s.on('profileUpdated', (updated: ProfileUpdatedPayload) => {
+			if (updated._id !== user._id) return;
+			updateUser((prev) =>
+				prev
+					? prev.name === updated.name && (prev.avatarUrl || '') === updated.avatarUrl && (prev.about || '') === updated.about
+						? prev
+						: { ...prev, name: updated.name, avatarUrl: updated.avatarUrl, about: updated.about }
+					: prev
+			);
+		});
 		setSocket(s);
 		return () => {
 			s.removeAllListeners();

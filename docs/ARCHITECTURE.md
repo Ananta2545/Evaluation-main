@@ -67,6 +67,7 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `profileUpdated` | `{ _id, name, avatarUrl, about }` | people who share a chat with that user and the user's own sessions |
 
 ## REST API
 
@@ -74,6 +75,7 @@ Server → client
 | --- | --- |
 | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` | accounts |
 | `GET /users?search=` | people to chat with |
+| `PATCH /users/me` | update own name, about, and/or avatar (`multipart/form-data` or JSON) |
 | `GET /chats` | my chats with `lastMessage` and `unreadCount` |
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |

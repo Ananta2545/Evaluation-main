@@ -3,16 +3,11 @@ const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
-const { findChatFor, otherParticipant } = require('../utils/chatAccess');
+const { findChatFor, otherParticipant, partnerIdsOf } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
-
-const partnerIdsOf = async (userId) => {
-	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
-	return chats.map((c) => String(c.participants.find((p) => String(p) !== String(userId))));
-};
 
 /**
  * Socket events (client -> server)
@@ -25,6 +20,7 @@ const partnerIdsOf = async (userId) => {
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
+ *   profileUpdated { _id, name, avatarUrl, about }   user updated their profile (to partners & own sessions)
  */
 const setupSocket = (httpServer) => {
 	const io = new Server(httpServer, {

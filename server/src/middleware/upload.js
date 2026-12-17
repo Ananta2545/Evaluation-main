@@ -6,6 +6,7 @@ const HttpError = require('../utils/httpError');
 const UPLOAD_DIR = path.join(__dirname, '..', '..', 'uploads');
 const MAX_FILES = 6;
 const MAX_BYTES = 20 * 1024 * 1024;
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
 // Anything that a browser would run (html, svg, js) is not allowed: files are served from this origin
 const KIND_BY_MIME = (mime = '') =>
@@ -34,4 +35,11 @@ const attachmentUpload = multer({
 	fileFilter: (_req, file, cb) => (KIND_BY_MIME(file.mimetype) ? cb(null, true) : cb(new HttpError(400, `"${file.originalname}": this type of file can't be sent`))),
 }).array('files', MAX_FILES);
 
-module.exports = { attachmentUpload, kindOfMime: (m) => KIND_BY_MIME(m) || 'file', UPLOAD_DIR };
+const avatarUpload = multer({
+	storage,
+	limits: { fileSize: AVATAR_MAX_BYTES, files: 1 },
+	fileFilter: (_req, file, cb) =>
+		KIND_BY_MIME(file.mimetype) === 'image' ? cb(null, true) : cb(new HttpError(400, `"${file.originalname}": please upload a valid image (PNG, JPG, GIF, or WebP)`)),
+}).single('avatar');
+
+module.exports = { attachmentUpload, avatarUpload, kindOfMime: (m) => KIND_BY_MIME(m) || 'file', UPLOAD_DIR };
