@@ -1,5 +1,5 @@
 import { Loader2, MessageCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
@@ -8,6 +8,7 @@ import { ConversationView } from '~/components/ConversationView';
 import { NewChatDialog } from '~/components/NewChatDialog';
 import { useSocketEvent } from '~/context/SocketContext';
 import { useChatInbox } from '~/hooks/useChatInbox';
+import { useNotifications } from '~/hooks/useNotifications';
 import { api } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 
@@ -38,14 +39,12 @@ export const ChatsPage = () => {
 	});
 	const chat = fromList || fetched;
 
-	useEffect(() => {
-		document.title = chat?.partner?.name ? `${chat.partner.name} · Vedaz Chat` : 'Vedaz Chat';
-	}, [chat?.partner?.name]);
+	const notifications = useNotifications(chats, chat?.partner?.name);
 
 	return (
 		<div className='flex h-[100dvh] w-full overflow-hidden bg-white'>
 			<>
-				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} />
+				<ChatList chats={chats} loading={loading} typing={typing} notificationPermission={notifications.permission} notificationsMuted={notifications.muted} onToggleNotifications={notifications.toggleNotifications} onNewChat={() => setShowNewChat(true)} />
 			</>
 
 			<main className={clsx('min-h-0 min-w-0 flex-1 flex-col', chatId ? 'fixed inset-0 z-[100] flex md:static md:z-auto' : 'hidden md:flex')}>

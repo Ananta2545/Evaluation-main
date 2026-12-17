@@ -95,3 +95,13 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+
+## C3: Browser notifications and unread title
+
+The authenticated `newMessageReceived` event already carries the message and chat IDs. The client uses it to update the inbox and show an opt-in native desktop notification only when the document is hidden. No additional server event or schema is required. Notification text deliberately hides message content. The notification click focuses the tab and opens the corresponding chat. A bounded ID set and stable notification tag reduce duplicates. Desktop notifications require HTTPS (or localhost) and browser support; mobile browsers requiring a service worker and closed-tab push are not supported.
+
+The title derives from the sum of inbox unread badges, e.g. `(3) Vedaz Chat`. A selected chat is only marked read while visible. The inbox reconciles with the REST API after reconnect or returning to the tab.
+
+Run the dependency-free policy tests with `node --test client/tests/notificationPolicy.test.mjs` from the project root. For manual verification, log in as two users in separate browser profiles, grant permission as the receiver, hide that tab, send messages, verify the native notification and title count, click it, and confirm the target chat opens and its count clears. Also test a visible chat, denied permission, and a reconnect.
+
+The bell toggles desktop alerts on and off after permission is granted. The per-account browser preference is saved locally and shared across tabs on the same origin; muting never changes unread counts or revokes browser permissions.

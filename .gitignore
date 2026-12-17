@@ -7,3 +7,5 @@ server/uploads/*
 !server/uploads/.gitkeep
 .vscode/
 .DS_Store
+
+.env
