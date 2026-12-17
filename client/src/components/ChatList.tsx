@@ -157,8 +157,8 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 											<TypingText />
 										) : (
 											<>
-												{mine && last && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
-												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''}`}>{last ? previewOf(last.content, last.hasAttachments) : 'No messages yet'}</span>
+												{mine && last && !last.deleted && <CheckCheck size={16} className={`shrink-0 ${last.status === 'read' ? 'text-purple-500' : 'text-gray-400'}`} />}
+												<span className={`truncate ${unread ? 'font-medium text-gray-800' : ''} ${last?.deleted ? 'italic' : ''}`}>{last ? previewOf(last.content, last.hasAttachments, last.deleted) : 'No messages yet'}</span>
 											</>
 										)
 									}

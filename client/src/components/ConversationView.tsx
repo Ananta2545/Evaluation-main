@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Ban, Check, CheckCheck, ChevronDown, Clock, LoaderCircle, Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -8,15 +8,17 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
+import { DeleteMessageDialog } from '~/components/DeleteMessageDialog';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { DELETED_TEXT, canDeleteForEveryone, whyNotForEveryone } from '~/utils/messages';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,7 +28,10 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, deleteMessage, notifyTyping } = useConversation(chat._id);
+	const [toDelete, setToDelete] = useState<Message | null>(null);
+	// id of the message whose menu is open (opened by its arrow button or by right-clicking the bubble)
+	const [menuFor, setMenuFor] = useState<string | null>(null);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -281,12 +286,20 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							// Only messages the server has can be deleted; a "sending" or "failed" one is not there yet
+							const hasMenu = msg.status !== 'sending' && msg.status !== 'failed';
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										onContextMenu={(e) => {
+											// right-click opens the message menu; links and media keep the browser's own menu
+											if (!hasMenu || (e.target as HTMLElement).closest('a, img, video, audio')) return;
+											e.preventDefault();
+											setMenuFor(msg._id);
+										}}
 									>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
@@ -301,16 +314,48 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
 												</svg>
 											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
-											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{msg.deleted ? (
+											<p className='flex items-center gap-1.5 text-sm italic text-gray-500 sm:text-base'>
+												<Ban className='h-4 w-4 shrink-0' aria-hidden />
+												{DELETED_TEXT}
+											</p>
+										) : (
+											<>
+												{msg.attachments?.map((attachment, index) => (
+													<div className='mb-2 max-w-[100%]' key={index}>
+														<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
+													</div>
+												))}
+												{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
+												{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+											</>
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{hasMenu && (
+												<DropdownMenu open={menuFor === msg._id} onOpenChange={(open) => setMenuFor(open ? msg._id : null)}>
+													<DropdownMenuTrigger asChild>
+														{/* Always visible, so it can be found: faint on a mouse until the bubble is hovered, full on touch screens */}
+														<button
+															type='button'
+															aria-label='Message options'
+															title='Message options'
+															className='-my-1 -ml-1.5 mr-auto rounded-full p-0.5 text-gray-500 transition-opacity hover:bg-black/10 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 data-[state=open]:bg-black/10 [@media(hover:hover)]:opacity-50 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100'
+														>
+															<ChevronDown className='h-4 w-4' />
+														</button>
+													</DropdownMenuTrigger>
+													{/* z-[150]: above the chat panel, which is a fixed z-[100] layer on narrow screens, and below dialogs (z-[200]) */}
+													<DropdownMenuContent align={isUserMessage ? 'end' : 'start'} className='z-[150] w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+														{/* deferred, so the menu has closed (and let go of focus) before the dialog opens */}
+														<DropdownMenuItem onSelect={() => setTimeout(() => setToDelete(msg), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-red-600 focus:bg-red-50 focus:text-red-700'>
+															<Trash2 size={16} />
+															Delete
+														</DropdownMenuItem>
+													</DropdownMenuContent>
+												</DropdownMenu>
+											)}
 											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
+											{isUserMessage && !msg.deleted && (
 												<span>
 													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
 													{msg.status === 'failed' && (
@@ -452,6 +497,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					}
 				/>
 			</div>
+
+			<DeleteMessageDialog
+				open={!!toDelete}
+				forEveryone={!!toDelete && canDeleteForEveryone(toDelete, user?._id ?? '')}
+				note={toDelete && whyNotForEveryone(toDelete, user?._id ?? '')}
+				onDelete={(scope) => (toDelete ? deleteMessage(toDelete._id, scope) : Promise.resolve(false))}
+				onClose={() => setToDelete(null)}
+			/>
 
 			{/* Voice Message Preview Modal */}
 			<Dialog open={isOpen}>

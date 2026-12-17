@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { ChatSummary, Message, MessageStatus } from '~/types';
+import type { ChatSummary, Message, MessageDeletedEvent, MessageStatus } from '~/types';
 
 export const INBOX_KEY = ['chats'];
 
@@ -54,7 +54,7 @@ export const useChatInbox = (openChatId?: string) => {
 							: {
 									...c,
 									lastActivityAt: msg.createdAt,
-									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
+									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, deleted: msg.deleted, createdAt: msg.createdAt },
 									unreadCount: mine || looking ? c.unreadCount : (c.unreadCount || 0) + 1,
 								}
 					)
@@ -78,6 +78,27 @@ export const useChatInbox = (openChatId?: string) => {
 			chats.map((c) => (c._id === chatId && c.lastMessage?._id && messageIds.includes(c.lastMessage._id) ? { ...c, lastMessage: { ...c.lastMessage, status } } : c))
 		)
 	);
+
+	// A deleted message only matters to the list when it is a chat's preview
+	useSocketEvent<MessageDeletedEvent>('messageDeleted', ({ chatId, messageId, scope }) => {
+		const chat = queryClient.getQueryData<ChatSummary[]>(INBOX_KEY)?.find((c) => c._id === chatId);
+		if (chat?.lastMessage?._id !== messageId) return;
+		// "me": the preview falls back to the message before, which only the server knows
+		if (scope === 'me') return void queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+		update((chats) =>
+			chats.map((c) => (c._id === chatId && c.lastMessage ? { ...c, lastMessage: { ...c.lastMessage, deleted: true, content: '', hasAttachments: false } } : c))
+		);
+	});
+
+	// Live events sent while the connection was down are lost (a deletion, a new message): refetch the list when it is back
+	useEffect(() => {
+		if (!socket) return;
+		const onReconnect = () => queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+		socket.io.on('reconnect', onReconnect);
+		return () => {
+			socket.io.off('reconnect', onReconnect);
+		};
+	}, [socket, queryClient]);
 
 	// the chat on screen has no unread messages
 	useEffect(() => {

@@ -4,7 +4,7 @@ const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, deleteMessage: removeMessage } = require('../services/messageService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -16,7 +16,8 @@ const listMessages = asyncHandler(async (req, res) => {
 	const chat = await requireChatFor(req.params.chatId, req.user._id);
 	const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || DEFAULT_LIMIT, 1), MAX_LIMIT);
 
-	const filter = { chat: chat._id };
+	// messages I deleted "for me" are not shown to me
+	const filter = { chat: chat._id, deletedFor: { $ne: req.user._id } };
 	if (req.query.before) {
 		const cursor = await Message.findOne({ _id: req.query.before, chat: chat._id }, { createdAt: 1 }).lean();
 		if (!cursor) throw new HttpError(400, 'Unknown "before" message');
@@ -57,4 +58,11 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// DELETE /api/messages/:chatId/:messageId?for=me|everyone
+const deleteMessage = asyncHandler(async (req, res) => {
+	const chat = await requireChatFor(req.params.chatId, req.user._id);
+	const result = await removeMessage({ chat, userId: req.user._id, messageId: req.params.messageId, scope: req.query.for });
+	res.json({ success: true, ...result });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, deleteMessage };

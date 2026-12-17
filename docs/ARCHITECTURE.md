@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), deletedAt (deleted for everyone), deletedFor[] (users who hid it) |
 
 ## Sending a message
 
@@ -66,6 +66,7 @@ Server → client
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
+| `messageDeleted` | `{ chatId, messageId, scope }` | `scope: "everyone"`: both people's apps; `scope: "me"`: only the apps of the person who hid it |
 | `onlineUsers` | `[userId]` | the socket that just connected |
 
 ## REST API
@@ -80,8 +81,21 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
+| `DELETE /messages/:chatId/:messageId?for=me\|everyone` | delete a message (see below). Returns `{ chatId, messageId, scope }` |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.
+
+## Deleting a message
+
+- **Delete for me** (either person, any time): the user's id is added to `deletedFor`. `GET /messages` and `GET /chats`
+  (preview and unread count) skip messages the caller hid; the other person is not told.
+- **Delete for everyone** (the sender only, within **15 minutes** of sending, `DELETE_FOR_EVERYONE_MS` in `messageService.js`):
+  `deletedAt` is set, `content` and `attachments` are cleared in the database and the files are removed from `uploads/`.
+  The DTO then carries `deleted: true` and everyone sees "This message was deleted", also as the chat-list preview.
+- Errors: 400 bad `for` or id, 404 not a participant or not a message of that chat, 403 not the sender or too late.
+- One conditional `findOneAndUpdate` does the delete, so a double click or two tabs cannot remove the files twice or
+  announce it twice. Deleting again succeeds and changes nothing. On the client `mergeMessages` keeps a message deleted
+  once it is deleted, so a late echo cannot bring its text back.
 
 ## Client
 
