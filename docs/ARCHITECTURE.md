@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`), reactions[] (user, emoji) |
 
 ## Sending a message
 
@@ -56,6 +56,7 @@ Client → server
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
 | `typing` / `stopTyping` | `{ chatId }` | |
+| `addReaction` | `{ chatId, messageId, emoji }` + ack `{ ok, error? }` | `emoji` is one emoji or `null` to remove the user's reaction; the user must belong to the chat |
 
 Server → client
 
@@ -67,6 +68,16 @@ Server → client
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
+| `messageReactionUpdated` | message DTO (including `reactions[]`) | both participants' apps |
+
+### Message reactions
+
+- A user can have at most one reaction per message.
+- Sending another emoji replaces that user's existing reaction.
+- Sending `emoji: null` removes that user's reaction.
+- The server verifies chat membership and validates the message ID and emoji before updating the message.
+- After saving the reaction, the server broadcasts the updated message DTO to both participants using `messageReactionUpdated`.
+- Reactions are stored in MongoDB and are included when messages are loaded again, so they persist after refresh.
 
 ## REST API
 
