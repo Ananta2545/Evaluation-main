@@ -23,6 +23,8 @@ router.get('/chats', isLoggedIn, chats.listChats);
 router.post('/chats', isLoggedIn, chats.accessChat);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 
+// before "/messages/:chatId", which would take "starred" for a chat id
+router.get('/messages/starred', isLoggedIn, stars.listStarred);
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);

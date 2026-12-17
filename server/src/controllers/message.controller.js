@@ -1,4 +1,5 @@
 const Message = require('../models/message.model');
+const Star = require('../models/star.model');
 const asyncHandler = require('../utils/asyncHandler');
 const HttpError = require('../utils/httpError');
 const { requireChatFor } = require('../utils/chatAccess');
@@ -24,7 +25,11 @@ const listMessages = asyncHandler(async (req, res) => {
 	}
 	const page = await Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
 	const hasMore = page.length > limit;
-	const messages = page.slice(0, limit).reverse().map(toMessageDto);
+	const rows = page.slice(0, limit).reverse();
+	// My stars on this page, in one query
+	const stars = await Star.find({ user: req.user._id, message: { $in: rows.map((m) => m._id) } }, { message: 1 }).lean();
+	const starred = new Set(stars.map((s) => String(s.message)));
+	const messages = rows.map((m) => ({ ...toMessageDto(m), starred: starred.has(String(m._id)) }));
 	res.json({ success: true, messages, hasMore });
 });
 
