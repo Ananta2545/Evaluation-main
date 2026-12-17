@@ -28,5 +28,6 @@ const messageSchema = new Schema(
 
 messageSchema.index({ chat: 1, createdAt: -1 });
 messageSchema.index({ chat: 1, sender: 1, status: 1 });
+messageSchema.index({ chat: 1, content: 'text' });
 
 module.exports = model('Message', messageSchema);
