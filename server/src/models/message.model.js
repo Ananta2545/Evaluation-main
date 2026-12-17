@@ -12,6 +12,14 @@ const attachmentSchema = new Schema(
 	{ _id: false }
 );
 
+const reactionSchema = new Schema(
+	{
+		emoji: { type: String, required: true, enum: ['👍', '❤️', '😂', '😮', '😢', '🙏'] },
+		user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+	},
+	{ _id: false }
+);
+
 const messageSchema = new Schema(
 	{
 		chat: { type: Schema.Types.ObjectId, ref: 'Chat', required: true },
@@ -22,6 +30,8 @@ const messageSchema = new Schema(
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
+		reactions: { type: [reactionSchema], default: [] },
+		reactionVersion: { type: Number, default: 0 },
 	},
 	{ timestamps: true }
 );

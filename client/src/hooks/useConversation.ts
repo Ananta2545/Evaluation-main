@@ -46,7 +46,7 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
+		setMessages((prev) => mergeMessages(prev, data.messages as Message[]));
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
 
@@ -93,6 +93,17 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, [msg]));
 		setPartnerTyping(false);
 	});
+
+	useSocketEvent<Message>('messageReactions', (msg) => {
+		if (msg.chat === chatId) setMessages((prev) => mergeMessages(prev, [msg]));
+	});
+
+	const react = (messageId: string, emoji: string | null) => {
+		if (!socket?.connected) return toast.error('Reconnect to react to messages');
+		socket.timeout(SEND_TIMEOUT_MS).emit('setReaction', { chatId, messageId, emoji }, (err: Error | null, res?: { ok: boolean; error?: string }) => {
+			if (err || !res?.ok) toast.error(res?.error || 'Could not confirm reaction. Please try again.');
+		});
+	};
 
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
@@ -191,5 +202,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, react, notifyTyping };
 };

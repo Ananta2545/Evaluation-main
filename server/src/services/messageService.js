@@ -3,7 +3,8 @@ const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
-const { otherParticipant } = require('../utils/chatAccess');
+const HttpError = require('../utils/httpError');
+const { otherParticipant, requireChatFor } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -20,7 +21,7 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 	let message = await Message.findById(_id);
 	if (message) {
 		// A retry of a message that was already saved: nothing new to store, tell the sender again
-		if (String(message.sender) !== String(senderId)) throw new Error('Message id already used');
+		if (String(message.sender) !== String(senderId) || !message.chat.equals(chat._id)) throw new Error('Message id already used');
 	} else {
 		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
 		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
@@ -57,4 +58,32 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+const allowedEmojis = Message.schema.path('reactions').schema.path('emoji').enumValues;
+
+const reactToMessage = async ({ chatId, messageId, userId, emoji }) => {
+	if (![chatId, messageId].every((id) => typeof id === 'string' && mongoose.isObjectIdOrHexString(id))) {
+		throw new HttpError(400, 'Invalid chat or message ID');
+	}
+	if (emoji !== null && !allowedEmojis.includes(emoji)) throw new HttpError(400, 'Unsupported reaction');
+	const chat = await requireChatFor(chatId, userId);
+	const user = new mongoose.Types.ObjectId(userId);
+
+	// Replace only my entry in a single database write, even if both people react at once.
+	const others = { $filter: { input: { $ifNull: ['$reactions', []] }, as: 'r', cond: { $ne: ['$$r.user', user] } } };
+	const message = await Message.findOneAndUpdate(
+		{ _id: messageId, chat: chat._id },
+		[{
+			$set: {
+				reactions: emoji === null ? others : { $concatArrays: [others, [{ user, emoji }]] },
+				reactionVersion: { $add: [{ $ifNull: ['$reactionVersion', 0] }, 1] },
+			},
+		}],
+		{ new: true }
+	);
+	if (!message) throw new HttpError(404, 'Message not found');
+
+	const dto = toMessageDto(message);
+	for (const participant of chat.participants) emitToUser(participant, 'messageReactions', dto);
+};
+
+module.exports = { createMessage, advanceStatus, reactToMessage, isOnline };
