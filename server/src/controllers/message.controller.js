@@ -5,6 +5,7 @@ const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { setReaction } = require('../services/reactionService');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +58,12 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PUT /api/messages/:chatId/:messageId/reaction  { emoji: '❤️' | null }
+// Sets/changes my reaction, or removes it when emoji is null.
+const reactToMessage = asyncHandler(async (req, res) => {
+	const emoji = req.body?.emoji ?? null;
+	const result = await setReaction({ chatId: req.params.chatId, messageId: req.params.messageId, userId: req.user._id, emoji });
+	res.json({ success: true, ...result });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };

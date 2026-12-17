@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, Reaction } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -99,6 +99,38 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	// Reactions: the server is the truth; both people's apps get the full new list for that message
+	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[] }>('messageReaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+	});
+
+	/** Set/change my reaction (same emoji again removes it). Optimistic, rolled back by a reload if the server refuses. */
+	const react = useCallback(
+		(messageId: string, emoji: string) => {
+			const msg = messagesRef.current.find((m) => m._id === messageId);
+			if (!msg || msg.status === 'sending' || msg.status === 'failed') return;
+			const mine = (msg.reactions || []).find((r) => r.user === me);
+			const next = mine?.emoji === emoji ? null : emoji;
+			setMessages((prev) =>
+				prev.map((m) =>
+					m._id === messageId
+						? { ...m, reactions: [...(m.reactions || []).filter((r) => r.user !== me), ...(next ? [{ user: me, emoji: next }] : [])] }
+						: m
+				)
+			);
+			const rollback = () => load().catch(() => {});
+			if (socket) {
+				socket.timeout(10_000).emit('reactToMessage', { chatId, messageId, emoji: next }, (err: Error | null, res?: { ok: boolean }) => {
+					if (err || !res?.ok) rollback();
+				});
+			} else {
+				api.put(`/messages/${chatId}/${messageId}/reaction`, { emoji: next }).catch(rollback);
+			}
+		},
+		[chatId, me, socket, load]
+	);
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -191,5 +223,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react };
 };
