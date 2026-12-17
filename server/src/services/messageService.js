@@ -10,27 +10,45 @@ const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 /**
  * Saves a message and delivers it live.
  *  - `id`: the id the sender's app made up, so the sender, the database and the receiver all use the same one (and a retry
- *    of the same message can't be saved twice)
+ *    of the same message can't be saved twice, even when two tabs flush an offline outbox concurrently)
  *  - the sender's other open apps get `messageSent` (the sending app uses it to show the first tick),
- *    the receiver's apps get `newMessageReceived`
+ *    the receiver's apps get `newMessageReceived` (only on first insert so retries never duplicate unread counts)
  */
 const createMessage = async ({ chat, senderId, id, content = '', attachments = [] }) => {
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
 
 	let message = await Message.findById(_id);
+	let isDuplicate = false;
+
 	if (message) {
 		// A retry of a message that was already saved: nothing new to store, tell the sender again
-		if (String(message.sender) !== String(senderId)) throw new Error('Message id already used');
+		isDuplicate = true;
+		if (String(message.sender) !== String(senderId) || String(message.chat) !== String(chat._id)) {
+			throw new Error('Message id already used');
+		}
 	} else {
-		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
-		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
+		try {
+			message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
+			await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
+		} catch (err) {
+			// Concurrent retry (e.g. two tabs flushing the same outbox item): resolve idempotently
+			if (err && err.code === 11000) {
+				message = await Message.findById(_id);
+				if (!message || String(message.sender) !== String(senderId) || String(message.chat) !== String(chat._id)) {
+					throw new Error('Message id already used');
+				}
+				isDuplicate = true;
+			} else {
+				throw err;
+			}
+		}
 	}
 
 	const dto = toMessageDto(message);
 	const receiverId = otherParticipant(chat, senderId);
 	emitToUser(senderId, 'messageSent', dto);
-	emitToUser(receiverId, 'newMessageReceived', dto);
-	return { message, dto };
+	if (!isDuplicate) emitToUser(receiverId, 'newMessageReceived', dto);
+	return { message, dto, isDuplicate };
 };
 
 /** Moves messages forward to `status` (never backwards) and tells their senders. Returns the ids that changed. */
