@@ -7,9 +7,16 @@ const { otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
-// B2 reactions: the small built-in set the picker offers. Anything else is rejected with a 400.
-const ALLOWED_REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
-const isAllowedReaction = (emoji) => typeof emoji === 'string' && ALLOWED_REACTIONS.includes(emoji);
+// B2 reactions: the six quick picks shown in the toolbar. The full picker may send any
+// single emoji, so validation accepts one emoji grapheme (letters/digits rejected with a 400).
+const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const isAllowedReaction = (emoji) => {
+	if (typeof emoji !== 'string') return false;
+	const value = emoji.trim();
+	if (!value || value.length > 32 || [...value].length > 8) return false;
+	if (/[A-Za-z0-9]/.test(value)) return false;
+	return /\p{Extended_Pictographic}/u.test(value);
+};
 
 /**
  * Saves a message and delivers it live.

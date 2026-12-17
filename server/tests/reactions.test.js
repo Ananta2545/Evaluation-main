@@ -84,8 +84,20 @@ test('removing a reaction that is not there is a no-op', async () => {
 	assert.deepEqual(res.body.message.reactions, [{ user: bob.user._id, emoji: '🙏' }]);
 });
 
+test('emojis beyond the six quick picks are accepted', async () => {
+	const res = await t.api('PUT', `/messages/${messageId}/reaction`, { token: ann.token, body: { emoji: '🎉' } });
+	assert.equal(res.status, 200);
+	assert.deepEqual(
+		res.body.message.reactions.find((r) => r.user === ann.user._id),
+		{ user: ann.user._id, emoji: '🎉' }
+	);
+	assert.equal(res.body.message.reactionCounts['🎉'], 1);
+	// other participants keep their reactions; ann switches back
+	await t.api('PUT', `/messages/${messageId}/reaction`, { token: ann.token, body: { emoji: '🙏' } });
+});
+
 test('invalid emoji values and malformed ids are rejected', async () => {
-	for (const body of [{ emoji: 'not-an-emoji' }, { emoji: '💩' }, { emoji: '' }, {}]) {
+	for (const body of [{ emoji: 'not-an-emoji' }, { emoji: '' }, {}, { emoji: 'abc' }, { emoji: '👍👍👍👍👍👍👍👍👍' }]) {
 		assert.equal((await t.api('PUT', `/messages/${messageId}/reaction`, { token: ann.token, body })).status, 400);
 	}
 	assert.equal((await t.api('PUT', '/messages/not-an-id/reaction', { token: ann.token, body: { emoji: '👍' } })).status, 400);

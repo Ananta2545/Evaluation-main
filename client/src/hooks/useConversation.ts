@@ -197,30 +197,58 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
+	const reactionPending = useRef(new Set<string>());
+
 	/**
-	 * Adds, changes or removes my reaction with an optimistic update.
-	 * Clicking my current emoji removes it, clicking another one switches to it.
-	 * A failure never leaves a fake reaction on screen: it toasts and reloads the server truth.
+	 * Sets my reaction idempotently: a new emoji appears, another one switches,
+	 * and re-picking my current emoji keeps it (removal uses removeReaction).
+	 * Guards against double-submits; a failure rolls back to the server truth.
 	 */
-	const toggleReaction = useCallback(
+	const setReaction = useCallback(
 		async (messageId: string, emoji: string) => {
+			if (reactionPending.current.has(messageId)) return;
 			const current = messagesRef.current.find((m) => m._id === messageId);
 			if (!current || current.status === 'sending' || current.status === 'failed') return;
-			const mine = current.reactions?.find((r) => r.user === me)?.emoji ?? null;
-			const removing = mine === emoji;
-			const next = removing ? (current.reactions || []).filter((r) => r.user !== me) : [...(current.reactions || []).filter((r) => r.user !== me), { user: me, emoji }];
+			if (current.reactions?.find((r) => r.user === me)?.emoji === emoji) return;
+			reactionPending.current.add(messageId);
+			const next = [...(current.reactions || []).filter((r) => r.user !== me), { user: me, emoji }];
 			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: next, reactionCounts: countsOf(next) } : m)));
 			try {
-				const { data } = removing ? await api.delete(`/messages/${messageId}/reaction`) : await api.put(`/messages/${messageId}/reaction`, { emoji });
+				const { data } = await api.put(`/messages/${messageId}/reaction`, { emoji });
 				const serverMessage = data.message as Message;
 				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: serverMessage.reactions, reactionCounts: serverMessage.reactionCounts } : m)));
 			} catch (err) {
 				toast.error(errorMessage(err, 'Could not save your reaction'));
 				load().catch(() => {});
+			} finally {
+				reactionPending.current.delete(messageId);
 			}
 		},
 		[me, load]
 	);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, toggleReaction };
+	/** Removes only my reaction; other participants' reactions are untouched. */
+	const removeReaction = useCallback(
+		async (messageId: string) => {
+			if (reactionPending.current.has(messageId)) return;
+			const current = messagesRef.current.find((m) => m._id === messageId);
+			if (!current || !current.reactions?.some((r) => r.user === me)) return;
+			reactionPending.current.add(messageId);
+			const next = (current.reactions || []).filter((r) => r.user !== me);
+			setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: next, reactionCounts: countsOf(next) } : m)));
+			try {
+				const { data } = await api.delete(`/messages/${messageId}/reaction`);
+				const serverMessage = data.message as Message;
+				setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions: serverMessage.reactions, reactionCounts: serverMessage.reactionCounts } : m)));
+			} catch (err) {
+				toast.error(errorMessage(err, 'Could not remove your reaction'));
+				load().catch(() => {});
+			} finally {
+				reactionPending.current.delete(messageId);
+			}
+		},
+		[me, load]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, setReaction, removeReaction };
 };

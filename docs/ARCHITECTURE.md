@@ -81,7 +81,7 @@ Server → client
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
-| `PUT /messages/:messageId/reaction` | add/change my reaction `{ emoji }` (one of `❤️ 😂 👍 😮 😢 🙏`); chat is taken from the message |
+| `PUT /messages/:messageId/reaction` | add/change my reaction `{ emoji }` (a single emoji; the quick toolbar offers `👍 ❤️ 😂 😮 😢 🙏`); chat is taken from the message |
 | `DELETE /messages/:messageId/reaction` | remove my reaction |
 
 All routes except register/login need `Authorization: Bearer <token>`. Sockets send the token in `auth.token`.

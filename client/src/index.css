@@ -156,3 +156,62 @@ html, body, #root { height: 100%; }
 	}
 }
 
+/* Message reactions: short, restrained WhatsApp-style motion */
+@keyframes reaction-toolbar-in {
+	from {
+		opacity: 0;
+		transform: translateY(4px) scale(0.94);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+@keyframes reaction-badge-in {
+	from {
+		opacity: 0;
+		transform: scale(0.6);
+	}
+	to {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+.reaction-toolbar,
+.reaction-full-picker,
+.reaction-details {
+	animation: reaction-toolbar-in 0.16s ease-out;
+	transform-origin: top right;
+}
+
+.reaction-badge {
+	animation: reaction-badge-in 0.18s ease-out;
+}
+
+.reaction-option {
+	transition:
+		transform 0.12s ease-out,
+		background-color 0.12s ease-out;
+}
+
+/* emoji-mart renders in a shadow root, but the host element lives in our
+document: keep it inside the floating panel at any root font size. */
+em-emoji-picker {
+	display: block;
+	max-width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.reaction-toolbar,
+	.reaction-full-picker,
+	.reaction-details,
+	.reaction-badge {
+		animation: none;
+	}
+	.reaction-option {
+		transition: none;
+	}
+}
+
