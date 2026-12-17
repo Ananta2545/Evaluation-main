@@ -1,10 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Loader2, Search } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { INBOX_KEY } from '~/hooks/useChatInbox';
+import { useUserSearch } from '~/hooks/useUserSearch';
 import { api, errorMessage, fileUrl } from '~/lib/api';
 import type { ChatSummary, User } from '~/types';
 
@@ -13,22 +14,8 @@ export const NewChatDialog = ({ onClose }: { onClose: () => void }) => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const [search, setSearch] = useState('');
-	const [people, setPeople] = useState<User[]>([]);
-	const [loading, setLoading] = useState(true);
+	const { users: people, loading } = useUserSearch(search);
 	const [opening, setOpening] = useState<string | null>(null);
-
-	// search as you type, after a short pause
-	useEffect(() => {
-		setLoading(true);
-		const t = setTimeout(() => {
-			api
-				.get('/users', { params: { search } })
-				.then(({ data }) => setPeople(data.users))
-				.catch((err) => toast.error(errorMessage(err)))
-				.finally(() => setLoading(false));
-		}, 250);
-		return () => clearTimeout(t);
-	}, [search]);
 
 	const open = async (person: User) => {
 		setOpening(person._id);

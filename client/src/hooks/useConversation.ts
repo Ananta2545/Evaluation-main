@@ -23,12 +23,25 @@ export const useConversation = (chatId: string) => {
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
-	const [partnerTyping, setPartnerTyping] = useState(false);
+	const [typingSenders, setTypingSenders] = useState<string[]>([]);
 	const pending = useRef(new Map<string, Pending>());
-	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
+	const typingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 	const messagesRef = useRef<Message[]>([]);
 	messagesRef.current = messages;
 	const me = user?._id ?? '';
+
+	const clearTyping = useCallback((senderId?: string) => {
+		if (!senderId) {
+			typingTimers.current.forEach((t) => clearTimeout(t));
+			typingTimers.current.clear();
+			setTypingSenders([]);
+			return;
+		}
+		const t = typingTimers.current.get(senderId);
+		if (t) clearTimeout(t);
+		typingTimers.current.delete(senderId);
+		setTypingSenders((prev) => (prev.includes(senderId) ? prev.filter((id) => id !== senderId) : prev));
+	}, []);
 
 	const setStatus = useCallback((id: string, status: MessageStatus, onlyIf?: MessageStatus[]) => {
 		setMessages((prev) => prev.map((m) => (m._id === id && (!onlyIf || onlyIf.includes(m.status)) ? { ...m, status } : m)));
@@ -37,7 +50,7 @@ export const useConversation = (chatId: string) => {
 	/** Tells the server that I have seen the partner's messages that are not yet "read" */
 	const reportRead = useCallback(
 		(list: Message[]) => {
-			const ids = list.filter((m) => m.sender !== me && m.status !== 'read').map((m) => m._id);
+			const ids = list.filter((m) => m.sender !== me && m.type !== 'system' && m.status !== 'read').map((m) => m._id);
 			if (ids.length && socket && document.visibilityState === 'visible') socket.emit('messages_read', { chatId, messageIds: ids });
 		},
 		[socket, chatId, me]
@@ -55,7 +68,7 @@ export const useConversation = (chatId: string) => {
 		setLoading(true);
 		setError(null);
 		setMessages([]);
-		setPartnerTyping(false);
+		clearTyping();
 		load()
 			.catch((err) => !cancelled && setError(errorMessage(err, 'Could not load messages')))
 			.finally(() => !cancelled && setLoading(false));
@@ -91,7 +104,7 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
 		if (msg.chat !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, [msg]));
-		setPartnerTyping(false);
+		if (msg.type !== 'system') clearTyping(msg.sender);
 	});
 
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
@@ -101,12 +114,16 @@ export const useConversation = (chatId: string) => {
 
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
-		setPartnerTyping(true);
-		clearTimeout(typingTimer.current);
-		typingTimer.current = setTimeout(() => setPartnerTyping(false), 6000); // in case "stopTyping" never comes
+		setTypingSenders((prev) => (prev.includes(e.senderId) ? prev : [...prev, e.senderId]));
+		const old = typingTimers.current.get(e.senderId);
+		if (old) clearTimeout(old);
+		typingTimers.current.set(
+			e.senderId,
+			setTimeout(() => clearTyping(e.senderId), 6000)
+		); // in case "stopTyping" never comes
 	});
-	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
-	useEffect(() => () => clearTimeout(typingTimer.current), []);
+	useSocketEvent<{ chatId: string; senderId?: string }>('stopTyping', (e) => e.chatId === chatId && clearTyping(e.senderId));
+	useEffect(() => () => clearTyping(), [clearTyping]);
 
 	const emitText = useCallback(
 		(id: string, text: string) => {
@@ -158,7 +175,6 @@ export const useConversation = (chatId: string) => {
 			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
 			pending.current.set(id, { text: content });
 			emitText(id, content);
-			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
 		},
 		[chatId, me, socket, emitText]
@@ -191,5 +207,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping: typingSenders.length > 0, typingSenders, send, sendFiles, retry, notifyTyping };
 };
