@@ -121,13 +121,20 @@ export const useConversation = (chatId: string) => {
 	// Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
+	const [sentPhotoId, setSentPhotoId] = useState<string>();
 	const sendFiles = useCallback(
-		async (files: File[] | Blob, type: string) => {
+		async (files: File[] | Blob, type: string, caption = '') => {
 			const list = Array.isArray(files) ? files : [files];
-			if (!list.length) return;
-			if (Array.isArray(files) && files.length > 5) return toast.info(`You can only send up to 5 ${type} at a time.`);
+			if (!list.length) return false;
+			if (list.length > 5) {
+				toast.info(`You can only send up to 5 ${type} at a time.`);
+				return false;
+			}
 			const form = new FormData();
 			form.append('chatId', chatId);
+			if (caption.trim()) {
+				form.append('content', caption.trim());
+			}
 			if (Array.isArray(files)) files.forEach((f) => form.append('files', f));
 			else {
 				// A voice note: named after the format the browser recorded, so it plays everywhere
@@ -141,8 +148,11 @@ export const useConversation = (chatId: string) => {
 			try {
 				const { data } = await api.post('/messages/attachments', form, { timeout: 120_000 });
 				setMessages((prev) => mergeMessages(prev, [data.message]));
+				if (type === 'Images') setSentPhotoId(data.message._id);
+				return true;
 			} catch (err) {
 				toast.error(errorMessage(err, `Failed to send ${type}`));
+				return false;
 			} finally {
 				setUploads((prev) => prev.filter((u) => u.id !== uploadId));
 			}
@@ -191,5 +201,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, sentPhotoId, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
 };

@@ -27,7 +27,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, sentPhotoId, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -298,7 +298,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div className={`${sentPhotoId === msg._id ? 'photo-sent' : ''} flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
 										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
@@ -420,7 +420,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 										<MdAttachFile />
 									</Button>
 								</DropdownMenuTrigger>
-								<DropdownMenuContent side='top' align='start' className='w-44 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+								<DropdownMenuContent side='top' align='start' className='z-[110] w-44 rounded-xl border-gray-200 p-1.5 shadow-lg'>
 									<DropdownMenuItem onSelect={() => setTimeout(() => imageRef.current?.click(), 0)} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
 										<MdImage size={18} className='text-purple-600' />
 										Photo
@@ -475,6 +475,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					images={selectedImages}
 					onClose={() => setSelectedImages([])}
 					onImagesChange={setSelectedImages}
+					onSend={(images, caption) =>
+						sendFiles(images, 'Images', caption)
+					}
 				/>
 			)}
 
