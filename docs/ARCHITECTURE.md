@@ -63,6 +63,7 @@ Server → client
 | --- | --- | --- |
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
+| `messageEdited` | message DTO | both participants' apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
@@ -78,6 +79,7 @@ Server → client
 | `POST /chats {userId}` | open (or create) the chat with someone |
 | `GET /chats/:chatId` | one chat |
 | `GET /messages/:chatId?limit&before` | a page of messages, oldest first. `before` = id of the oldest you have. Returns `hasMore` |
+| `PATCH /messages/:messageId` | edit a text message (sender only, within 15 minutes) |
 | `PUT /messages/read/:chatId` | mark everything from the other person as read |
 | `POST /messages/attachments` | multipart: `chatId`, `id?`, `content?`, `files[]` |
 
