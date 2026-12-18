@@ -108,39 +108,6 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
-	// B4: partner (or we on another device) edited a message
-	useSocketEvent<Message>('messageEdited', (msg) => {
-		if (msg.chat !== chatId) return;
-		setMessages((prev) => prev.map((m) => (m._id === msg._id ? { ...m, content: msg.content, editedAt: msg.editedAt } : m)));
-	});
-
-	// B3: a message was deleted
-	useSocketEvent<{ chatId: string; messageId: string; forEveryone: boolean; message: Message | null }>('messageDeleted', (e) => {
-		if (e.chatId !== chatId) return;
-		if (e.forEveryone && e.message) {
-			setMessages((prev) => prev.map((m) => (m._id === e.messageId ? e.message! : m)));
-		} else {
-			// delete for me — remove from local list
-			setMessages((prev) => prev.filter((m) => m._id !== e.messageId));
-		}
-	});
-
-	// B2: a reaction was added/changed/removed
-	useSocketEvent<Message>('messageReaction', (msg) => {
-		if (msg.chat !== chatId) return;
-		setMessages((prev) => prev.map((m) => (m._id === msg._id ? { ...m, reactions: msg.reactions } : m)));
-	});
-
-	const emitText = useCallback(
-		(id: string, text: string) => {
-			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
-				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
-			});
-		},
-		[socket, chatId, setStatus]
-	);
-
 	// Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
@@ -173,6 +140,8 @@ export const useConversation = (chatId: string) => {
 		[chatId]
 	);
 
+	// B1: send accepts an optional replyTo snapshot; it is included in the optimistic message
+	// and passed to the server so both sides receive the quoted block
 	const send = useCallback(
 		(text: string, replyTo?: { _id: string; content: string; sender: string } | null) => {
 			const content = text.trim();
@@ -190,7 +159,6 @@ export const useConversation = (chatId: string) => {
 				}])
 			);
 			pending.current.set(id, { text: content });
-			// pass replyTo to the server via socket
 			if (!socket) return setStatus(id, 'failed');
 			socket.timeout(SEND_TIMEOUT_MS).emit(
 				'newMessage',
@@ -210,9 +178,17 @@ export const useConversation = (chatId: string) => {
 			const p = pending.current.get(id);
 			if (!p) return;
 			setStatus(id, 'sending');
-			emitText(id, p.text);
+			// retry does not re-send replyTo; the optimistic message already has it
+			if (!socket) return setStatus(id, 'failed');
+			socket.timeout(SEND_TIMEOUT_MS).emit(
+				'newMessage',
+				{ chatId, message: p.text, _id: id },
+				(err: Error | null, res?: { ok: boolean }) => {
+					if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
+				}
+			);
 		},
-		[setStatus, emitText]
+		[socket, chatId, setStatus]
 	);
 
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
@@ -232,41 +208,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	// B4: edit a message
-	const editMessage = useCallback(
-		(messageId: string, content: string): Promise<void> =>
-			new Promise((resolve, reject) => {
-				if (!socket) return reject(new Error('Not connected'));
-				socket.emit('editMessage', { chatId, messageId, content }, (res: { ok: boolean; error?: string }) => {
-					res.ok ? resolve() : reject(new Error(res.error || 'Could not edit'));
-				});
-			}),
-		[socket, chatId]
-	);
-
-	// B3: delete a message
-	const deleteMessage = useCallback(
-		(messageId: string, forEveryone: boolean): Promise<void> =>
-			new Promise((resolve, reject) => {
-				if (!socket) return reject(new Error('Not connected'));
-				socket.emit('deleteMessage', { chatId, messageId, forEveryone }, (res: { ok: boolean; error?: string }) => {
-					res.ok ? resolve() : reject(new Error(res.error || 'Could not delete'));
-				});
-			}),
-		[socket, chatId]
-	);
-
-	// B2: react to a message
-	const reactToMessage = useCallback(
-		(messageId: string, emoji: string): Promise<void> =>
-			new Promise((resolve, reject) => {
-				if (!socket) return reject(new Error('Not connected'));
-				socket.emit('reactToMessage', { chatId, messageId, emoji }, (res: { ok: boolean; error?: string }) => {
-					res.ok ? resolve() : reject(new Error(res.error || 'Could not save reaction'));
-				});
-			}),
-		[socket, chatId]
-	);
-
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, editMessage, deleteMessage, reactToMessage };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
 };

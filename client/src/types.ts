@@ -17,11 +17,6 @@ export interface Attachment {
 	size?: number;
 }
 
-export interface Reaction {
-	emoji: string;
-	userId: string;
-}
-
 export interface Message {
 	_id: string;
 	chat: string;
@@ -32,11 +27,8 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
-	// B-features
+	// B1: reply snapshot
 	replyTo?: { _id: string; content: string; sender: string } | null;
-	reactions?: Reaction[];
-	editedAt?: string | null;
-	deletedForEveryone?: boolean;
 }
 
 export interface Partner extends User {

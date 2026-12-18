@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus, editMessage, deleteMessage, reactToMessage } = require('../services/messageService');
+const { createMessage, advanceStatus } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -16,12 +16,12 @@ const partnerIdsOf = async (userId) => {
 
 /**
  * Socket events (client -> server)
- *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
- *   message_delivered { chatId, messageIds }  my app has these messages
- *   messages_read { chatId, messageIds }      I'm looking at these messages
+ *   newMessage { chatId, message, _id, replyTo? }   send a text message; `_id` is made by the sender's app
+ *   message_delivered { chatId, messageIds }         my app has these messages
+ *   messages_read { chatId, messageIds }             I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
- *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
+ *   messageSent, newMessageReceived                  a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
@@ -64,11 +64,14 @@ const setupSocket = (httpServer) => {
 					const mongoose = require('mongoose');
 					if (mongoose.isValidObjectId(payload.replyTo._id)) {
 						const Message = require('../models/message.model');
-						const original = await Message.findOne({ _id: payload.replyTo._id, chat: chat._id }, { content: 1, sender: 1 }).lean();
+						const original = await Message.findOne(
+							{ _id: payload.replyTo._id, chat: chat._id },
+							{ content: 1, sender: 1 }
+						).lean();
 						if (original) {
 							replyTo = {
 								_id: original._id,
-								content: original.deletedForEveryone ? '' : (original.content || ''),
+								content: original.content || '',
 								sender: original.sender,
 							};
 						}
@@ -105,49 +108,6 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
-
-		// B4: edit a message via socket
-		socket.on('editMessage', async (payload = {}, ack) => {
-			const reply = typeof ack === 'function' ? ack : () => {};
-			try {
-				const content = String(payload.content ?? '').trim();
-				if (!content) return reply({ ok: false, error: 'Content is required' });
-				const chat = await findChatFor(payload.chatId, me);
-				if (!chat) return reply({ ok: false, error: 'Chat not found' });
-				const dto = await editMessage({ messageId: payload.messageId, senderId: me, content, chat });
-				reply({ ok: true, message: dto });
-			} catch (err) {
-				reply({ ok: false, error: err.message || 'Could not edit the message' });
-			}
-		});
-
-		// B3: delete a message via socket
-		socket.on('deleteMessage', async (payload = {}, ack) => {
-			const reply = typeof ack === 'function' ? ack : () => {};
-			try {
-				const chat = await findChatFor(payload.chatId, me);
-				if (!chat) return reply({ ok: false, error: 'Chat not found' });
-				await deleteMessage({ messageId: payload.messageId, senderId: me, chat, forEveryone: !!payload.forEveryone });
-				reply({ ok: true });
-			} catch (err) {
-				reply({ ok: false, error: err.message || 'Could not delete the message' });
-			}
-		});
-
-		// B2: react to a message via socket
-		socket.on('reactToMessage', async (payload = {}, ack) => {
-			const reply = typeof ack === 'function' ? ack : () => {};
-			try {
-				const emoji = String(payload.emoji ?? '').trim();
-				if (!emoji) return reply({ ok: false, error: 'Emoji is required' });
-				const chat = await findChatFor(payload.chatId, me);
-				if (!chat) return reply({ ok: false, error: 'Chat not found' });
-				const dto = await reactToMessage({ messageId: payload.messageId, userId: me, emoji, chat });
-				reply({ ok: true, message: dto });
-			} catch (err) {
-				reply({ ok: false, error: err.message || 'Could not save reaction' });
-			}
-		});
 
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open

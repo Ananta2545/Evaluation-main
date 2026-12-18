@@ -22,13 +22,10 @@ router.get('/chats', isLoggedIn, chats.listChats);
 router.post('/chats', isLoggedIn, chats.accessChat);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 
-// /messages — specific static segments must come before :chatId to avoid Express matching them as ids
+// /messages — B5 search must come before /:chatId so Express does not treat "search" as a message id
 router.get('/messages/:chatId/search', isLoggedIn, messages.searchMessages);
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);
-router.patch('/messages/:messageId', isLoggedIn, messages.editMessageHandler);
-router.delete('/messages/:messageId', isLoggedIn, messages.deleteMessageHandler);
-router.post('/messages/:messageId/reaction', isLoggedIn, messages.reactToMessageHandler);
 
 module.exports = router;
