@@ -16,12 +16,12 @@ const partnerIdsOf = async (userId) => {
 
 /**
  * Socket events (client -> server)
- *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
- *   message_delivered { chatId, messageIds }  my app has these messages
- *   messages_read { chatId, messageIds }      I'm looking at these messages
+ *   newMessage { chatId, message, _id, replyTo? }   send a text message; `_id` is made by the sender's app
+ *   message_delivered { chatId, messageIds }         my app has these messages
+ *   messages_read { chatId, messageIds }             I'm looking at these messages
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
- *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
+ *   messageSent, newMessageReceived                  a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
@@ -57,8 +57,28 @@ const setupSocket = (httpServer) => {
 				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
-				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+
+				// B1: validate replyTo belongs to the same chat and snapshot it
+				let replyTo = null;
+				if (payload.replyTo?._id) {
+					const mongoose = require('mongoose');
+					if (mongoose.isValidObjectId(payload.replyTo._id)) {
+						const Message = require('../models/message.model');
+						const original = await Message.findOne(
+							{ _id: payload.replyTo._id, chat: chat._id },
+							{ content: 1, sender: 1 }
+						).lean();
+						if (original) {
+							replyTo = {
+								_id: original._id,
+								content: original.content || '',
+								sender: original.sender,
+							};
+						}
+					}
+				}
+
+				await createMessage({ chat, senderId: me, id: payload._id, content, replyTo });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);

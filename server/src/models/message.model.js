@@ -22,11 +22,18 @@ const messageSchema = new Schema(
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
 		status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
+		// B1: reply — snapshot of the original message at send time
+		replyTo: {
+			_id: { type: Schema.Types.ObjectId },
+			content: { type: String, default: '' },
+			sender: { type: Schema.Types.ObjectId, ref: 'User' },
+		},
 	},
 	{ timestamps: true }
 );
 
 messageSchema.index({ chat: 1, createdAt: -1 });
 messageSchema.index({ chat: 1, sender: 1, status: 1 });
+messageSchema.index({ chat: 1, content: 'text' }); // B5: full-text search
 
 module.exports = model('Message', messageSchema);

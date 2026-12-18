@@ -108,16 +108,6 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
-	const emitText = useCallback(
-		(id: string, text: string) => {
-			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
-				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
-			});
-		},
-		[socket, chatId, setStatus]
-	);
-
 	// Files and voice notes: a "Sending…" placeholder shows while they upload, then the real message replaces it
 	const [uploads, setUploads] = useState<{ id: string; label: string }[]>([]);
 
@@ -150,18 +140,37 @@ export const useConversation = (chatId: string) => {
 		[chatId]
 	);
 
+	// B1: send accepts an optional replyTo snapshot; it is included in the optimistic message
+	// and passed to the server so both sides receive the quoted block
 	const send = useCallback(
-		(text: string) => {
+		(text: string, replyTo?: { _id: string; content: string; sender: string } | null) => {
 			const content = text.trim();
 			if (!content) return;
 			const id = makeMessageId();
-			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
+			setMessages((prev) =>
+				mergeMessages(prev, [{
+					_id: id,
+					chat: chatId,
+					sender: me,
+					content,
+					status: 'sending',
+					createdAt: new Date().toISOString(),
+					replyTo: replyTo ?? null,
+				}])
+			);
 			pending.current.set(id, { text: content });
-			emitText(id, content);
+			if (!socket) return setStatus(id, 'failed');
+			socket.timeout(SEND_TIMEOUT_MS).emit(
+				'newMessage',
+				{ chatId, message: content, _id: id, replyTo: replyTo ?? null },
+				(err: Error | null, res?: { ok: boolean }) => {
+					if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
+				}
+			);
 			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
 		},
-		[chatId, me, socket, emitText]
+		[chatId, me, socket, setStatus]
 	);
 
 	const retry = useCallback(
@@ -169,9 +178,17 @@ export const useConversation = (chatId: string) => {
 			const p = pending.current.get(id);
 			if (!p) return;
 			setStatus(id, 'sending');
-			emitText(id, p.text);
+			// retry does not re-send replyTo; the optimistic message already has it
+			if (!socket) return setStatus(id, 'failed');
+			socket.timeout(SEND_TIMEOUT_MS).emit(
+				'newMessage',
+				{ chatId, message: p.text, _id: id },
+				(err: Error | null, res?: { ok: boolean }) => {
+					if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
+				}
+			);
 		},
-		[setStatus, emitText]
+		[socket, chatId, setStatus]
 	);
 
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key

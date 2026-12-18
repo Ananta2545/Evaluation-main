@@ -13,8 +13,9 @@ const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
  *    of the same message can't be saved twice)
  *  - the sender's other open apps get `messageSent` (the sending app uses it to show the first tick),
  *    the receiver's apps get `newMessageReceived`
+ *  - `replyTo`: optional snapshot of the original message (B1)
  */
-const createMessage = async ({ chat, senderId, id, content = '', attachments = [] }) => {
+const createMessage = async ({ chat, senderId, id, content = '', attachments = [], replyTo = null }) => {
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
 
 	let message = await Message.findById(_id);
@@ -22,7 +23,7 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 		// A retry of a message that was already saved: nothing new to store, tell the sender again
 		if (String(message.sender) !== String(senderId)) throw new Error('Message id already used');
 	} else {
-		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments });
+		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments, replyTo });
 		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
 	}
 

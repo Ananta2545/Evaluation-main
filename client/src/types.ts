@@ -27,6 +27,8 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	// B1: reply snapshot
+	replyTo?: { _id: string; content: string; sender: string } | null;
 }
 
 export interface Partner extends User {

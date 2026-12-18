@@ -10,6 +10,10 @@ const toMessageDto = (m) => {
 		type: o.type || 'text',
 		status: o.status,
 		createdAt: o.createdAt,
+		// B1: reply snapshot
+		replyTo: o.replyTo?._id
+			? { _id: String(o.replyTo._id), content: o.replyTo.content || '', sender: String(o.replyTo.sender) }
+			: null,
 	};
 };
 

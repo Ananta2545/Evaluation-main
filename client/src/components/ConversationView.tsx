@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Search, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -37,6 +37,47 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
+	// B1: reply state
+	const [replyingTo, setReplyingTo] = useState<{ _id: string; content: string; sender: string } | null>(null);
+
+	// B5: search state
+	const [searchOpen, setSearchOpen] = useState(false);
+	const [searchQuery, setSearchQuery] = useState('');
+	const [searchIndex, setSearchIndex] = useState(0);
+	const searchInputRef = useRef<HTMLInputElement>(null);
+	const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+	const searchQuery_trimmed = searchQuery.trim().toLowerCase();
+	const matchingIds = searchQuery_trimmed
+		? messages.filter((m) => m.content?.toLowerCase().includes(searchQuery_trimmed)).map((m) => m._id)
+		: [];
+
+	const openSearch = () => { setSearchOpen(true); setTimeout(() => searchInputRef.current?.focus(), 50); };
+	const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); setSearchIndex(0); };
+
+	useEffect(() => {
+		if (!matchingIds.length) return;
+		const id = matchingIds[searchIndex];
+		if (id) messageRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+	}, [searchIndex, matchingIds.length]);
+
+	const goNext = () => setSearchIndex((i) => (i + 1) % matchingIds.length);
+	const goPrev = () => setSearchIndex((i) => (i - 1 + matchingIds.length) % matchingIds.length);
+
+	const highlightText = (text: string) => {
+		if (!searchQuery_trimmed) return <>{text}</>;
+		const parts = text.split(new RegExp(`(${searchQuery_trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
+		return (
+			<>
+				{parts.map((part, i) =>
+					part.toLowerCase() === searchQuery_trimmed
+						? <mark key={i} className='rounded bg-yellow-300 px-0.5 text-black'>{part}</mark>
+						: part
+				)}
+			</>
+		);
+	};
+
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
@@ -46,7 +87,6 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
 
 	// ---- Voice notes ----
-	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
 	const [recording, setRecording] = useState(false);
 	const [recordingPaused, setRecordingPaused] = useState(false);
 	const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -124,7 +164,6 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		}
 	};
 
-	// Stops recording. send: send it straight away (the Send button while recording), else show the preview
 	const stopRecording = (sendNow = false) => {
 		setRecordingPaused(false);
 		sendWhenStoppedRef.current = sendNow;
@@ -134,7 +173,6 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		if (recordingIntervalRef.current) clearInterval(recordingIntervalRef.current);
 	};
 
-	// Discard the recording (while recording, or from the preview)
 	const cancelRecording = () => {
 		recordedChunksRef.current = [];
 		sendWhenStoppedRef.current = false;
@@ -160,10 +198,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		setAudioUrl(null);
 	};
 
-	// Stop the microphone if the page closes mid-recording
 	useEffect(() => () => releaseMicrophone(), []);
 
-	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
+	// ---- Files ----
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
 
 	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
@@ -209,8 +246,9 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const handleEnterSend = () => {
 		sendStagedFiles();
 		if (newMessage.trim()) {
-			send(newMessage);
+			send(newMessage, replyingTo);
 			setNewMessage('');
+			setReplyingTo(null);
 			messageInputRef.current?.focus();
 		}
 	};
@@ -218,28 +256,75 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	return (
 		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
 			{/* Header */}
-			<div className='sticky top-0 z-20 flex flex-shrink-0 items-center justify-between border-b bg-white px-4 py-3 shadow-sm'>
-				<div className='flex min-w-0 flex-1 items-center gap-3'>
-					<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
-						<MdArrowBack size={24} />
-					</Button>
-					<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
-						<img
-							className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
-							src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
-							onError={(e) => {
-								e.currentTarget.src = personPic;
-							}}
-							alt='profile'
-						/>
-						<div className='flex min-w-0 flex-1 flex-col'>
-							<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
-							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+			<div className='sticky top-0 z-20 flex flex-shrink-0 flex-col border-b bg-white shadow-sm'>
+				<div className='flex items-center justify-between px-4 py-3'>
+					<div className='flex min-w-0 flex-1 items-center gap-3'>
+						<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
+							<MdArrowBack size={24} />
+						</Button>
+						<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
+							<img
+								className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
+								src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
+								onError={(e) => { e.currentTarget.src = personPic; }}
+								alt='profile'
+							/>
+							<div className='flex min-w-0 flex-1 flex-col'>
+								<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
+								<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+							</div>
 						</div>
 					</div>
+					{/* B5: search toggle */}
+					<Button
+						variant='ghost'
+						size='icon'
+						aria-label='Search in chat'
+						onClick={searchOpen ? closeSearch : openSearch}
+						className='ml-1 shrink-0 text-gray-500 hover:text-purple-700'
+					>
+						{searchOpen ? <X size={20} /> : <Search size={20} />}
+					</Button>
 				</div>
+
+				{/* B5: search bar */}
+				{searchOpen && (
+					<div className='flex items-center gap-2 border-t border-gray-100 px-3 pb-2 pt-1.5'>
+						<div className='flex min-w-0 flex-1 items-center gap-2 rounded-full bg-gray-100 px-3 py-1.5'>
+							<Search size={15} className='shrink-0 text-gray-400' />
+							<input
+								ref={searchInputRef}
+								type='text'
+								value={searchQuery}
+								onChange={(e) => { setSearchQuery(e.target.value); setSearchIndex(0); }}
+								onKeyDown={(e) => { if (e.key === 'Enter') { e.shiftKey ? goPrev() : goNext(); } if (e.key === 'Escape') closeSearch(); }}
+								placeholder='Search messages…'
+								className='min-w-0 flex-1 bg-transparent text-sm text-gray-900 outline-none placeholder:text-gray-400'
+							/>
+							{searchQuery && (
+								<button type='button' onClick={() => { setSearchQuery(''); setSearchIndex(0); searchInputRef.current?.focus(); }} className='text-gray-400 hover:text-gray-600'>
+									<X size={14} />
+								</button>
+							)}
+						</div>
+						{searchQuery_trimmed && (
+							<div className='flex shrink-0 items-center gap-1'>
+								<span className='min-w-[48px] text-center text-xs text-gray-500'>
+									{matchingIds.length === 0 ? 'No results' : `${searchIndex + 1} / ${matchingIds.length}`}
+								</span>
+								<button type='button' aria-label='Previous match' onClick={goPrev} disabled={matchingIds.length === 0} className='flex h-7 w-7 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 disabled:opacity-30'>
+									<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2'><path d='M18 15l-6-6-6 6'/></svg>
+								</button>
+								<button type='button' aria-label='Next match' onClick={goNext} disabled={matchingIds.length === 0} className='flex h-7 w-7 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 disabled:opacity-30'>
+									<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2'><path d='M6 9l6 6 6-6'/></svg>
+								</button>
+							</div>
+						)}
+					</div>
+				)}
 			</div>
 
+			{/* Messages list */}
 			<div
 				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
 				ref={bottomRef}
@@ -249,25 +334,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
-				<style
-					dangerouslySetInnerHTML={{
-						__html: `
-            div::-webkit-scrollbar {
-                width: 6px;
-            }
-            div::-webkit-scrollbar-track {
-                background: #f3e8ff;
-            }
-            div::-webkit-scrollbar-thumb {
-                background: #641368;
-                border-radius: 10px;
-            }
-            div::-webkit-scrollbar-thumb:hover {
-                background: #7a1a7e;
-            }
-          `,
-					}}
-				/>
+				<style dangerouslySetInnerHTML={{ __html: `div::-webkit-scrollbar{width:6px}div::-webkit-scrollbar-track{background:#f3e8ff}div::-webkit-scrollbar-thumb{background:#641368;border-radius:10px}div::-webkit-scrollbar-thumb:hover{background:#7a1a7e}` }} />
 				{!loading ? (
 					<>
 						{error && <p className='mx-auto w-fit rounded-lg bg-white px-4 py-2 text-sm text-red-600 shadow-sm'>{error}</p>}
@@ -282,32 +349,94 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
+								<div
+									className={`group flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`}
+									key={msg._id}
+									ref={(el) => { messageRefs.current[msg._id] = el; }}
+								>
+									{/* 3-dot dropdown — appears on hover */}
+									<div className={`flex items-center gap-1 ${isUserMessage ? 'order-first mr-1' : 'order-last ml-1'}`}>
+										<DropdownMenu>
+											<DropdownMenuTrigger asChild>
+												<button
+													type='button'
+													aria-label='Message options'
+													className='flex h-6 w-6 items-center justify-center rounded-full text-gray-400 opacity-0 transition-opacity hover:bg-gray-200 hover:text-gray-600 group-hover:opacity-100 focus:opacity-100'
+												>
+													<svg width='16' height='16' viewBox='0 0 24 24' fill='currentColor'>
+														<circle cx='12' cy='5' r='2' />
+														<circle cx='12' cy='12' r='2' />
+														<circle cx='12' cy='19' r='2' />
+													</svg>
+												</button>
+											</DropdownMenuTrigger>
+											<DropdownMenuContent side={isUserMessage ? 'left' : 'right'} align='start' className='w-40 rounded-xl border-gray-200 p-1 shadow-lg'>
+												{/* B1: reply */}
+												<DropdownMenuItem
+													onSelect={() => setReplyingTo({ _id: msg._id, content: msg.content, sender: msg.sender })}
+													className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+												>
+													↩ Reply
+												</DropdownMenuItem>
+												{msg.content && (
+													<DropdownMenuItem
+														onSelect={() => navigator.clipboard.writeText(msg.content)}
+														className='cursor-pointer gap-2 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'
+													>
+														📋 Copy
+													</DropdownMenuItem>
+												)}
+											</DropdownMenuContent>
+										</DropdownMenu>
+									</div>
+
+									{/* Bubble */}
 									<div
 										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
+										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''} ${
+											matchingIds.includes(msg._id)
+												? matchingIds[searchIndex] === msg._id ? 'ring-2 ring-yellow-400' : 'ring-1 ring-yellow-200'
+												: ''
+										}`}
 									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
-										{showTail &&
-											(isUserMessage ? (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
-													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
-												</svg>
-											) : (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
-													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
-													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
-												</svg>
-											))}
+										{/* Tail */}
+										{showTail && (isUserMessage ? (
+											<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
+												<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
+											</svg>
+										) : (
+											<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
+												<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
+												<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
+											</svg>
+										))}
+
+										{/* B1: quoted reply block */}
+										{msg.replyTo?._id && (
+											<div className={`mb-2 rounded-lg border-l-4 px-2.5 py-1.5 ${isUserMessage ? 'border-purple-400 bg-[#f5d0f5]' : 'border-purple-400 bg-gray-100'}`}>
+												<p className='text-[11px] font-semibold text-purple-700'>
+													{msg.replyTo.sender === user?._id ? 'You' : partner?.name || 'User'}
+												</p>
+												<p className='truncate text-xs text-gray-600'>
+													{msg.replyTo.content || '📎 Attachment'}
+												</p>
+											</div>
+										)}
+
 										{msg.attachments?.map((attachment, index) => (
 											<div className='mb-2 max-w-[100%]' key={index}>
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
 											</div>
 										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+
+										{/* B5: highlighted text when searching, normal LinkifiedText otherwise */}
+										{msg.content && (
+											searchQuery_trimmed
+												? <p className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base'>{highlightText(msg.content.trim())}</p>
+												: <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />
+										)}
+
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
@@ -348,7 +477,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				)}
 			</div>
 
-			{/* Typing indicator bar, just above the input */}
+			{/* Typing indicator */}
 			{partnerTyping && (
 				<div className='bg-transparent px-3 py-1.5 sm:px-4'>
 					<div className='flex w-full items-center justify-start'>
@@ -364,7 +493,27 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				</div>
 			)}
 
-			{/* Message Input */}
+			{/* B1: reply preview bar above the composer */}
+			{replyingTo && (
+				<div className='flex items-center gap-2 border-t border-purple-100 bg-purple-50 px-4 py-2'>
+					<div className='min-w-0 flex-1 border-l-4 border-purple-500 pl-2'>
+						<p className='text-xs font-semibold text-purple-700'>
+							{replyingTo.sender === user?._id ? 'You' : partner?.name || 'User'}
+						</p>
+						<p className='truncate text-xs text-gray-600'>{replyingTo.content || '📎 Attachment'}</p>
+					</div>
+					<button
+						type='button'
+						aria-label='Cancel reply'
+						onClick={() => setReplyingTo(null)}
+						className='flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-gray-400 hover:bg-gray-200 hover:text-gray-600'
+					>
+						<X size={14} />
+					</button>
+				</div>
+			)}
+
+			{/* Message input */}
 			<div className='sticky bottom-0 z-10 border-t border-purple-100/80 bg-white/95 px-2 pt-2 backdrop-blur sm:px-4' style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
 				<input type='file' multiple accept='image/png, image/jpeg, image/jpg, image/gif' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Images')} ref={imageRef} />
 				<input type='file' multiple accept='.pdf,.doc,.docx' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Files')} ref={fileRef} />
@@ -453,16 +602,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				/>
 			</div>
 
-			{/* Voice Message Preview Modal */}
+			{/* Voice message preview modal */}
 			<Dialog open={isOpen}>
 				<DialogContent>
 					<DialogTitle>Preview Voice Message</DialogTitle>
 					<DialogClose />
 					{audioUrl && <RenderAttachment file='audio' url={audioUrl} />}
 					<div className='mt-4 flex justify-end'>
-						<Button className='mr-3' onClick={cancelRecording}>
-							Cancel
-						</Button>
+						<Button className='mr-3' onClick={cancelRecording}>Cancel</Button>
 						<Button onClick={sendAudioMessage}>Send Voice Message</Button>
 					</div>
 				</DialogContent>

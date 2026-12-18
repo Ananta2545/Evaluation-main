@@ -57,4 +57,29 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// GET /api/messages/:chatId/search?q=hello&page=1
+// B5: Full-text search inside a chat. Returns matching messages sorted by relevance.
+// Registered before /:chatId in routes so Express does not treat "search" as a message id.
+const searchMessages = asyncHandler(async (req, res) => {
+	const chat = await requireChatFor(req.params.chatId, req.user._id);
+	const q = String(req.query.q || '').trim();
+	if (!q) return res.json({ success: true, messages: [], total: 0 });
+
+	const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+	const limit = 20;
+	const skip = (page - 1) * limit;
+
+	const filter = { chat: chat._id, $text: { $search: q } };
+	const [messages, total] = await Promise.all([
+		Message.find(filter, { score: { $meta: 'textScore' } })
+			.sort({ score: { $meta: 'textScore' }, createdAt: -1 })
+			.skip(skip)
+			.limit(limit)
+			.lean(),
+		Message.countDocuments(filter),
+	]);
+
+	res.json({ success: true, messages: messages.map(toMessageDto), total, page, pages: Math.ceil(total / limit) });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, searchMessages };
