@@ -3,11 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { ChatSummary, Message, MessageStatus } from '~/types';
+import type { ChatSettings, ChatSummary, Message, MessageStatus, User } from '~/types';
 
 export const INBOX_KEY = ['chats'];
 
-const byLatest = (a: ChatSummary, b: ChatSummary) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
+const byLatest = (a: ChatSummary, b: ChatSummary) => Number(!!b.settings?.pinned) - Number(!!a.settings?.pinned) || new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
 const isVisible = () => document.visibilityState === 'visible';
 
 /**
@@ -30,7 +30,7 @@ export const useChatInbox = (openChatId?: string) => {
 	});
 
 	const update = useCallback(
-		(fn: (chats: ChatSummary[]) => ChatSummary[]) => queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev) => fn(prev ?? [])),
+		(fn: (chats: ChatSummary[]) => ChatSummary[]) => queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev: ChatSummary[] | undefined) => fn(prev ?? [])),
 		[queryClient]
 	);
 
@@ -39,7 +39,7 @@ export const useChatInbox = (openChatId?: string) => {
 
 	const applyMessage = useCallback(
 		(msg: Message, mine: boolean) => {
-			const known = (queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? []).some((c) => c._id === msg.chat);
+			const known = (queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? []).some((c: ChatSummary) => c._id === msg.chat);
 			if (!known) {
 				// someone started a new chat with me
 				queryClient.invalidateQueries({ queryKey: INBOX_KEY });
@@ -79,10 +79,71 @@ export const useChatInbox = (openChatId?: string) => {
 		)
 	);
 
+	// An edited last message changes the chat-list preview text without moving the chat.
+	useSocketEvent<Message>('messageEdited', (msg) =>
+		update((chats) =>
+			chats.map((c) =>
+				c._id === msg.chat && c.lastMessage?._id === msg._id
+					? { ...c, lastMessage: { ...c.lastMessage, content: msg.content, hasAttachments: !!msg.attachments?.length, status: msg.status } }
+					: c
+			)
+		)
+	);
+
+	// A deleted message becomes the chat-list preview ("This message was deleted").
+	useSocketEvent<{ chatId: string; messageId: string; preview?: ChatSummary['lastMessage'] }>('messageDeleted', ({ chatId, preview }) => {
+		if (!preview) return;
+		update((chats) =>
+			chats.map((c) =>
+				c._id === chatId && c.lastMessage?._id === preview._id
+					? { ...c, lastMessage: { ...c.lastMessage, ...preview } }
+					: c
+			)
+		);
+	});
+
+	// When someone goes offline, remember when they were last seen (shown in chat header).
+	useSocketEvent<{ userId: string; online: boolean; lastSeenAt?: string }>('isOnline', ({ userId, online, lastSeenAt }) => {
+		if (online || !lastSeenAt) return;
+		update((chats) =>
+			chats.map((c) => (c.partner?._id === userId ? { ...c, partner: c.partner ? { ...c.partner, lastSeenAt } : c.partner } : c))
+		);
+		if (openRef.current) {
+			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev: ChatSummary | undefined) =>
+				prev && prev.partner?._id === userId ? { ...prev, partner: { ...prev.partner, lastSeenAt } } : prev
+			);
+		}
+	});
+
+	// A chat partner changed their profile: refresh list + header without a reload.
+	useSocketEvent<User>('profileUpdated', (changed) => {
+		const patch = (c: ChatSummary) =>
+			c.partner?._id === changed._id
+				? { ...c, partner: { ...c.partner, name: changed.name, avatarUrl: changed.avatarUrl, about: changed.about } }
+				: c;
+		update((chats) => chats.map(patch));
+		if (openRef.current) {
+			queryClient.setQueryData<ChatSummary>(['chat', openRef.current], (prev: ChatSummary | undefined) => (prev ? patch(prev) : prev));
+		}
+	});
+
+	useSocketEvent<{ chatId: string; settings: ChatSettings }>('chatSettingsUpdated', ({ chatId, settings }) => {
+		const patch = (chat: ChatSummary): ChatSummary => chat._id === chatId ? { ...chat, settings } : chat;
+		update((chats) => chats.map(patch).sort(byLatest));
+		queryClient.setQueryData<ChatSummary>(['chat', chatId], (prev: ChatSummary | undefined) => prev ? { ...prev, settings } : prev);
+	});
+
+	const updateSettings = useCallback(async (chatId: string, changes: Partial<ChatSettings>) => {
+		const { data } = await api.patch(`/chats/${chatId}/settings`, changes);
+		const settings = data.settings as ChatSettings;
+		update((chats) => chats.map((chat) => chat._id === chatId ? { ...chat, settings } : chat).sort(byLatest));
+		queryClient.setQueryData<ChatSummary>(['chat', chatId], (prev: ChatSummary | undefined) => prev ? { ...prev, settings } : prev);
+	}, [queryClient, update]);
+
 	// the chat on screen has no unread messages
 	useEffect(() => {
 		if (openChatId) clearUnread(openChatId);
 	}, [openChatId, query.data, clearUnread]);
 
-	return { chats: query.data ?? [], loading: query.isLoading, error: query.error, clearUnread };
+	return { chats: query.data ?? [], loading: query.isLoading, error: query.error, clearUnread, updateSettings };
 };

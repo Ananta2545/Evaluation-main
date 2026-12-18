@@ -113,6 +113,48 @@ test('typing is passed to the other person only', async () => {
 	assert.deepEqual(await typing, { chatId, senderId: ann.user._id });
 });
 
+test('chat settings persist per participant and sync to that participant\'s other devices', async () => {
+	const [annDevice, bobDevice, annSecondDevice] = await Promise.all([
+		t.socketFor(ann.token),
+		t.socketFor(bob.token),
+		t.socketFor(ann.token),
+	]);
+	const update = t.waitFor(annSecondDevice, 'chatSettingsUpdated');
+	const changed = await t.api('PATCH', `/chats/${chatId}/settings`, {
+		token: ann.token,
+		body: { pinned: true, muted: true, archived: true },
+	});
+	assert.equal(changed.status, 200);
+	assert.deepEqual(changed.body.settings, { pinned: true, muted: true, archived: true });
+	assert.deepEqual(await update, { chatId, settings: { pinned: true, muted: true, archived: true } });
+	const [annList, bobList] = await Promise.all([
+		t.api('GET', '/chats', { token: ann.token }),
+		t.api('GET', '/chats', { token: bob.token }),
+	]);
+	assert.deepEqual(annList.body.chats[0].settings, { pinned: true, muted: true, archived: true });
+	assert.deepEqual(bobList.body.chats[0].settings, { pinned: false, muted: false, archived: false });
+	assert.ok(annDevice.connected && bobDevice.connected);
+});
+
+test('chat settings require membership and boolean values', async () => {
+	const outsider = await t.register('Outsider');
+	assert.equal((await t.api('PATCH', `/chats/${chatId}/settings`, { token: outsider.token, body: { pinned: true } })).status, 404);
+	assert.equal((await t.api('PATCH', `/chats/${chatId}/settings`, { token: ann.token, body: { muted: 'yes' } })).status, 400);
+	assert.equal((await t.api('PATCH', `/chats/${chatId}/settings`, { token: ann.token, body: { secret: true } })).status, 400);
+});
+
+test('retrying an outbox message id after a lost acknowledgement does not duplicate it', async () => {
+	const a = await t.socketFor(ann.token);
+	const id = '65f000000000000000000003';
+	const payload = { chatId, message: 'queued while offline', _id: id };
+	const firstAck = await new Promise((resolve) => a.emit('newMessage', payload, resolve));
+	const retryAck = await new Promise((resolve) => a.emit('newMessage', payload, resolve));
+	assert.equal(firstAck.ok, true);
+	assert.equal(retryAck.ok, true);
+	const { body } = await t.api('GET', `/messages/${chatId}`, { token: ann.token });
+	assert.equal(body.messages.filter((message) => message._id === id).length, 1);
+});
+
 test('attachments: upload, share, and refuse a file a browser could run', async () => {
 	const b = await t.socketFor(bob.token);
 	const form = new FormData();

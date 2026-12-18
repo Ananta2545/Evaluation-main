@@ -17,6 +17,21 @@ export interface Attachment {
 	size?: number;
 }
 
+export interface Reaction {
+	emoji: string;
+	count: number;
+	/** user ids who chose this emoji */
+	users: string[];
+}
+
+export interface ReplyTo {
+	_id: string;
+	sender: string;
+	content: string;
+	attachments?: Attachment[];
+	deleted?: boolean;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -24,9 +39,19 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
+	reactions?: Reaction[];
+	replyTo?: ReplyTo | null;
 	type?: 'text';
 	status: MessageStatus;
+	forwarded?: boolean;
+	isStarred?: boolean;
 	createdAt: string;
+	/** set when the sender edited the text (B4); the bubble shows "edited" */
+	editedAt?: string | null;
+	isDeleted?: boolean;
+	deletedAt?: string | null;
+	deletedBy?: string | null;
+	hiddenForViewer?: boolean;
 }
 
 export interface Partner extends User {
@@ -48,4 +73,11 @@ export interface ChatSummary {
 	lastActivityAt: string;
 	lastMessage?: LastMessage | null;
 	unreadCount?: number;
+	settings?: ChatSettings;
+}
+
+export interface ChatSettings {
+	pinned: boolean;
+	muted: boolean;
+	archived: boolean;
 }
