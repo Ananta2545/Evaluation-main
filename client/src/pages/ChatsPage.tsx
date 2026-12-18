@@ -5,11 +5,13 @@ import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import ChatList from '~/components/ChatList';
 import { ConversationView } from '~/components/ConversationView';
+import { ForwardMessageDialog } from '~/components/ForwardMessageDialog';
 import { NewChatDialog } from '~/components/NewChatDialog';
+import { StarredMessagesDialog } from '~/components/StarredMessagesDialog';
 import { useSocketEvent } from '~/context/SocketContext';
 import { useChatInbox } from '~/hooks/useChatInbox';
 import { api } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 
 const TYPING_TIMEOUT_MS = 6000;
 
@@ -18,6 +20,8 @@ export const ChatsPage = () => {
 	const { chatId } = useParams();
 	const { chats, loading } = useChatInbox(chatId);
 	const [showNewChat, setShowNewChat] = useState(false);
+	const [showStarred, setShowStarred] = useState(false);
+	const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
 	const [typing, setTyping] = useState<Record<string, boolean>>({});
 
 	// "typing…" in the chat list, for every chat (the open chat shows its own in the header)
@@ -45,7 +49,7 @@ export const ChatsPage = () => {
 	return (
 		<div className='flex h-[100dvh] w-full overflow-hidden bg-white'>
 			<>
-				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} />
+				<ChatList chats={chats} loading={loading} typing={typing} onNewChat={() => setShowNewChat(true)} onOpenStarred={() => setShowStarred(true)} />
 			</>
 
 			<main className={clsx('min-h-0 min-w-0 flex-1 flex-col', chatId ? 'fixed inset-0 z-[100] flex md:static md:z-auto' : 'hidden md:flex')}>
@@ -58,7 +62,7 @@ export const ChatsPage = () => {
 						<p className='mt-2 max-w-sm text-sm text-gray-500'>Pick a chat on the left to read it, or start a new one.</p>
 					</section>
 				) : chat ? (
-					<ConversationView key={chat._id} chat={chat} />
+					<ConversationView key={chat._id} chat={chat} onForward={(msg) => setForwardingMessage(msg)} onOpenStarred={() => setShowStarred(true)} />
 				) : loading || fetching ? (
 					<div className='flex h-full items-center justify-center bg-[#F7F3FA]'>
 						<Loader2 className='animate-spin text-purple-500' />
@@ -69,6 +73,8 @@ export const ChatsPage = () => {
 			</main>
 
 			{showNewChat && <NewChatDialog onClose={() => setShowNewChat(false)} />}
+			{showStarred && <StarredMessagesDialog onClose={() => setShowStarred(false)} onForward={(msg) => setForwardingMessage(msg)} />}
+			{forwardingMessage && <ForwardMessageDialog message={forwardingMessage} chats={chats} onClose={() => setForwardingMessage(null)} />}
 		</div>
 	);
 };
