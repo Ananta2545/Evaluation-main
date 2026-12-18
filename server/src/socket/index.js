@@ -127,8 +127,12 @@ const setupSocket = async (httpServer, options = {}) => {
 			const cleanup = (async () => {
 				try {
 					if (await isOnline(me)) return; // another app of this person is still open on this or another instance
-					await User.updateOne({ _id: me }, { $set: { lastSeenAt: new Date() } });
-					const partners = await partnerIdsOf(me);
+					const [, partners] = await Promise.all([
+						User.updateOne({ _id: me }, { $set: { lastSeenAt: new Date() } }),
+						partnerIdsOf(me),
+					]);
+					// Re-check right before broadcasting offline in case the user reconnected on another instance mid-cleanup
+					if (await isOnline(me)) return;
 					partners.forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: false }));
 				} catch (err) {
 					console.error('[socket] disconnect cleanup failed:', err.message);

@@ -9,22 +9,33 @@ const createRedisClients = async (redisUrl, options = {}) => {
 
 	const startupMaxRetries = options.startupMaxRetries ?? 5;
 	const connectTimeout = options.connectTimeoutMs ?? 5000;
-	let connectedOnce = false;
 
-	const reconnectStrategy = (retries) => {
-		if (!connectedOnce && retries >= startupMaxRetries) {
-			return new Error(`Redis initial connection failed after ${retries} attempts`);
-		}
-		return Math.min(retries * 100, 3000);
+	const createClientState = (name) => {
+		let connectedOnce = false;
+		const reconnectStrategy = (retries) => {
+			if (!connectedOnce && retries >= startupMaxRetries) {
+				return new Error(`Redis ${name} initial connection failed after ${retries} attempts`);
+			}
+			return Math.min(retries * 100, 3000);
+		};
+		const markReady = () => {
+			connectedOnce = true;
+		};
+		return { reconnectStrategy, markReady };
 	};
+
+	const pubState = createClientState('pub');
+	const subState = createClientState('sub');
 
 	const pubClient = createClient({
 		url: redisUrl,
-		socket: { reconnectStrategy, connectTimeout },
+		socket: { reconnectStrategy: pubState.reconnectStrategy, connectTimeout },
 	});
-	const subClient = pubClient.duplicate();
+	const subClient = pubClient.duplicate({
+		socket: { reconnectStrategy: subState.reconnectStrategy, connectTimeout },
+	});
 
-	const attachLogs = (name, client) => {
+	const attachLogs = (name, client, state) => {
 		client.on('error', (err) => {
 			console.error(`[redis:${name}] error:`, err.message);
 		});
@@ -32,7 +43,7 @@ const createRedisClients = async (redisUrl, options = {}) => {
 			console.warn(`[redis:${name}] reconnecting...`);
 		});
 		client.on('ready', () => {
-			connectedOnce = true;
+			state.markReady();
 			console.log(`[redis:${name}] ready`);
 		});
 		client.on('end', () => {
@@ -40,8 +51,8 @@ const createRedisClients = async (redisUrl, options = {}) => {
 		});
 	};
 
-	attachLogs('pub', pubClient);
-	attachLogs('sub', subClient);
+	attachLogs('pub', pubClient, pubState);
+	attachLogs('sub', subClient, subState);
 
 	// @socket.io/redis-adapter invokes pubClient.publish and subClient.*unsubscribe without awaiting
 	// the returned Promises; attach error loggers so transient Redis drops never cause unhandled rejections
@@ -63,7 +74,6 @@ const createRedisClients = async (redisUrl, options = {}) => {
 
 	try {
 		await Promise.all([pubClient.connect(), subClient.connect()]);
-		connectedOnce = true;
 		return { pubClient, subClient };
 	} catch (err) {
 		await closeRedisClients({ pubClient, subClient });

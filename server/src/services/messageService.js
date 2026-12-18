@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Chat = require('../models/chat.model');
 const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
-const { emitToUser, isOnline } = require('../socket/realtime');
+const { assertRedisReady, emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
@@ -15,6 +15,8 @@ const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
  *    the receiver's apps get `newMessageReceived`
  */
 const createMessage = async ({ chat, senderId, id, content = '', attachments = [] }) => {
+	// Fail before mutating MongoDB when Redis is down so persistence and realtime delivery never diverge
+	assertRedisReady();
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
 
 	let message = await Message.findById(_id);
@@ -35,6 +37,7 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 
 /** Moves messages forward to `status` (never backwards) and tells their senders. Returns the ids that changed. */
 const advanceStatus = async ({ chatId, receiverId, messageIds, status, before }) => {
+	assertRedisReady();
 	const filter = {
 		chat: chatId,
 		sender: { $ne: receiverId },
