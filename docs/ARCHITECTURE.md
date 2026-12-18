@@ -95,3 +95,13 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
+
+
+## B2: Message reactions
+
+- The message contains `reactions: [{ userId, emoji }]` and `reactionVersion`. Legacy messages read as empty reactions with version zero.
+- `PATCH /api/messages/:chatId/:messageId/reaction` authenticates the caller and checks chat membership. Send `{ "emoji": "👍" }` to add or change the user's reaction, or `{ "emoji": null }` to remove it.
+- The six supported reactions are 👍 ❤️ 😂 😮 😢 🙏. The service atomically replaces only the authenticated user's reaction and increments the version in MongoDB.
+- Server-to-client event: `messageReactionsUpdated` with `{ chatId, messageId, reactions, reactionVersion }`, emitted to the rooms of both participants (including their other tabs). The REST response includes the same update.
+- The client ignores older versions; reloading or reconnecting retrieves saved reactions. Message timestamps, ticks, unread badges, and chat list ordering are unchanged by reacting.
+
