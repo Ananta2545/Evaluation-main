@@ -1,17 +1,38 @@
 const { Server } = require('socket.io');
+const { createAdapter } = require('@socket.io/redis-adapter');
 const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
+const { createRedisClients, closeRedisClients } = require('../config/redis');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
-const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
+const {
+	setIO,
+	userRoom,
+	emitToUser,
+	fetchSocketsForUsers,
+	isOnline,
+} = require('./realtime');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
+const SIMULTANEOUS_CONNECT_WINDOW_MS = 2000;
 
 const partnerIdsOf = async (userId) => {
 	const chats = await Chat.find({ participants: userId }, { participants: 1 }).lean();
 	return chats.map((c) => String(c.participants.find((p) => String(p) !== String(userId))));
+};
+
+const isInitialDistributedConnection = (socket, activeSockets) => {
+	if (!activeSockets.length) return false;
+	if (activeSockets.length === 1) return true;
+	// If multiple tabs/devices connect simultaneously across instances, elect the lowest socket.id
+	// among the concurrent burst so partners still receive an online transition exactly once.
+	const now = socket.data.connectedAt;
+	const allConcurrent = activeSockets.every(
+		(s) => typeof s.data?.connectedAt === 'number' && Math.abs(now - s.data.connectedAt) <= SIMULTANEOUS_CONNECT_WINDOW_MS
+	);
+	return allConcurrent && activeSockets.every((s) => s.id >= socket.id);
 };
 
 /**
@@ -26,14 +47,25 @@ const partnerIdsOf = async (userId) => {
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
-const setupSocket = (httpServer) => {
+const setupSocket = async (httpServer, options = {}) => {
+	let redisClients = options.redisClients || null;
+	if (!redisClients && options.redisUrl !== false) {
+		redisClients = await createRedisClients(options.redisUrl || env.redisUrl, options.redisOptions);
+	}
+
 	const io = new Server(httpServer, {
 		cors: { origin: env.clientOrigins, credentials: true },
 		// A frozen app is dropped after at most ~25 s, so events stop going to dead sockets
-		pingInterval: 15000,
-		pingTimeout: 10000,
+		pingInterval: options.pingInterval || 15000,
+		pingTimeout: options.pingTimeout || 10000,
 	});
-	setIO(io);
+
+	if (redisClients) {
+		io.adapter(createAdapter(redisClients.pubClient, redisClients.subClient));
+	}
+	setIO(io, redisClients);
+
+	const pendingDisconnects = new Set();
 
 	io.use((socket, next) => {
 		try {
@@ -47,6 +79,8 @@ const setupSocket = (httpServer) => {
 
 	io.on('connection', (socket) => {
 		const me = socket.data.userId;
+		const connectedAt = new Date();
+		socket.data.connectedAt = connectedAt.getTime();
 		socket.join(userRoom(me));
 
 		socket.on('newMessage', async (payload = {}, ack) => {
@@ -89,33 +123,89 @@ const setupSocket = (httpServer) => {
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
 
-		socket.on('disconnect', async () => {
-			if (isOnline(me)) return; // another app of this person is still open
-			try {
-				await User.updateOne({ _id: me }, { $set: { lastSeenAt: new Date() } });
-				(await partnerIdsOf(me)).forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: false }));
-			} catch (err) {
-				console.error('[socket] disconnect cleanup failed:', err.message);
-			}
+		socket.on('disconnect', () => {
+			const cleanup = (async () => {
+				try {
+					if (await isOnline(me)) return; // another app of this person is still open on this or another instance
+					const [, partners] = await Promise.all([
+						User.updateOne({ _id: me }, { $set: { lastSeenAt: new Date() } }),
+						partnerIdsOf(me),
+					]);
+					// Re-check right before broadcasting offline in case the user reconnected on another instance mid-cleanup
+					if (await isOnline(me)) return;
+					partners.forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: false }));
+				} catch (err) {
+					console.error('[socket] disconnect cleanup failed:', err.message);
+				}
+			})();
+			pendingDisconnects.add(cleanup);
+			cleanup.finally(() => pendingDisconnects.delete(cleanup));
 		});
 
 		// Handlers above are registered before anything is awaited, so an event sent right after connecting is never lost
-		const firstApp = io.sockets.adapter.rooms.get(userRoom(me)).size === 1;
 		(async () => {
 			try {
 				const partners = await partnerIdsOf(me);
-				// first open app of this person: tell the people they chat with
-				if (firstApp) partners.forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: true }));
-				socket.emit('onlineUsers', partners.filter(isOnline));
+				const clusterSockets = await fetchSocketsForUsers([me, ...partners]);
+				if (!socket.connected) return;
+
+				const mySockets = [];
+				const onlinePartners = new Set();
+				for (const s of clusterSockets) {
+					const uid = s.data?.userId ? String(s.data.userId) : '';
+					if (uid === me) mySockets.push(s);
+					else if (uid) onlinePartners.add(uid);
+				}
+
+				if (isInitialDistributedConnection(socket, mySockets)) {
+					partners.forEach((p) => emitToUser(p, 'isOnline', { userId: me, online: true }));
+				}
+
+				socket.emit('onlineUsers', partners.filter((p) => onlinePartners.has(String(p))));
 
 				// Messages that arrived while I was offline are now delivered
 				const chats = await Chat.find({ participants: me }, { _id: 1 }).lean();
-				for (const chat of chats) await advanceStatus({ chatId: chat._id, receiverId: me, status: 'delivered' });
+				for (const chat of chats) {
+					await advanceStatus({ chatId: chat._id, receiverId: me, status: 'delivered', before: connectedAt });
+				}
 			} catch (err) {
 				console.error('[socket] connect setup failed:', err.message);
 			}
 		})();
 	});
+
+	const baseClose = io.close.bind(io);
+	let closed = false;
+
+	io.close = async (fn) => {
+		if (closed) {
+			if (fn) fn();
+			return;
+		}
+		closed = true;
+		try {
+			await baseClose();
+		} finally {
+			await closeRedisClients(redisClients);
+			setIO(null, null);
+			if (fn) fn();
+		}
+	};
+
+	io.shutdown = async () => {
+		// Close each underlying Engine.IO transport (without sending PacketType.DISCONNECT) so clients
+		// auto-reconnect to healthy instances while disconnect presence cleanup runs before adapter close
+		for (const socket of io.sockets.sockets.values()) {
+			socket.conn.close();
+		}
+		if (pendingDisconnects.size) {
+			await Promise.race([
+				Promise.allSettled([...pendingDisconnects]),
+				new Promise((resolve) => setTimeout(resolve, 2000)),
+			]);
+		}
+		await io.close();
+	};
 
 	return io;
 };
