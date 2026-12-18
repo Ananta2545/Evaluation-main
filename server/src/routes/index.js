@@ -26,4 +26,7 @@ router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);
 
+router.patch('/messages/:chatId/:messageId/reaction', isLoggedIn, messages.reactToMessage);
+
 module.exports = router;
+

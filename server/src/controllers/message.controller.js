@@ -6,6 +6,8 @@ const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
 
+const { updateReaction } = require('../services/reactionService');
+
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
@@ -57,4 +59,17 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+// PATCH /api/messages/:chatId/:messageId/reaction
+const reactToMessage = asyncHandler(async (req, res) => {
+	const chat = await requireChatFor(req.params.chatId, req.user._id);
+	const reaction = await updateReaction({
+		chat,
+		messageId: req.params.messageId,
+		userId: req.user._id,
+		emoji: req.body?.emoji,
+	});
+	res.json({ success: true, ...reaction });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, reactToMessage };
+

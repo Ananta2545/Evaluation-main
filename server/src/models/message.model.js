@@ -12,12 +12,22 @@ const attachmentSchema = new Schema(
 	{ _id: false }
 );
 
+const reactionSchema = new Schema(
+	{
+		userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+		emoji: { type: String, required: true },
+	},
+	{ _id: false }
+);
+
 const messageSchema = new Schema(
 	{
 		chat: { type: Schema.Types.ObjectId, ref: 'Chat', required: true },
 		sender: { type: Schema.Types.ObjectId, ref: 'User', required: true },
 		content: { type: String, trim: true, maxlength: 4000, default: '' },
 		attachments: { type: [attachmentSchema], default: [] },
+		reactions: { type: [reactionSchema], default: [] },
+		reactionVersion: { type: Number, default: 0 },
 		// Extension point: new kinds of message (reply, system notice, ...) get a new type
 		type: { type: String, enum: ['text'], default: 'text' },
 		// sent -> delivered (receiver's app has it) -> read (receiver opened the chat)
@@ -30,3 +40,4 @@ messageSchema.index({ chat: 1, createdAt: -1 });
 messageSchema.index({ chat: 1, sender: 1, status: 1 });
 
 module.exports = model('Message', messageSchema);
+
