@@ -14,7 +14,7 @@ import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
-import type { ChatSummary } from '~/types';
+import type { ChatSummary, Message } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
 
@@ -29,6 +29,8 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const [newMessageCount, setNewMessageCount] = useState(0);
+	const seenMessageIds = useRef<Set<string>>(new Set());
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -38,12 +40,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
 	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
-	useLayoutEffect(() => {
-		const el = bottomRef.current;
-		if (!el) return;
-		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
-	}, [messages, uploads, partnerTyping, loading, user?._id]);
+useLayoutEffect(() => {
+    const el = bottomRef.current;
+    if (!el) return;
+
+    const last = messages[messages.length - 1];
+
+   const newIncomingMessages = messages.filter(
+    (message: Message) =>
+            !seenMessageIds.current.has(message._id) &&
+            message.sender !== user?._id &&
+            message.status !== 'sending' &&
+            message.status !== 'failed'
+    );
+
+   messages.forEach((message: Message) => {
+    seenMessageIds.current.add(message._id);
+});
+
+
+    if (stickToBottom.current) {
+        el.scrollTop = el.scrollHeight;
+        setNewMessageCount(0);
+    } else if (last?.sender === user?._id) {
+        el.scrollTop = el.scrollHeight;
+        setNewMessageCount(0);
+    } else if (newIncomingMessages.length > 0) {
+      setNewMessageCount((count: number) => count + newIncomingMessages.length);
+    }
+}, [messages, uploads, partnerTyping, loading, user?._id]);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -216,8 +241,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	};
 
 	return (
-		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
-			{/* Header */}
+<div className='relative flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>			{/* Header */}
 			<div className='sticky top-0 z-20 flex flex-shrink-0 items-center justify-between border-b bg-white px-4 py-3 shadow-sm'>
 				<div className='flex min-w-0 flex-1 items-center gap-3'>
 					<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
@@ -244,9 +268,16 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				className='min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden bg-gray-50 p-4'
 				ref={bottomRef}
 				onScroll={(e) => {
-					const el = e.currentTarget;
-					stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-				}}
+            const el = e.currentTarget;
+            const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+             const atBottom = distanceFromBottom < 120;
+
+           stickToBottom.current = atBottom;
+
+             if (atBottom) {
+                setNewMessageCount(0);
+             }
+}}
 				style={{ scrollbarWidth: 'thin', scrollbarColor: '#641368 #f3e8ff' }}
 			>
 				<style
@@ -347,13 +378,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					</div>
 				)}
 			</div>
+              {newMessageCount > 0 && (
+                <button
+                    type="button"
+                    onClick={() => {
+                        const el = bottomRef.current;
+                        if (!el) return;
+
+                        el.scrollTo({
+                            top: el.scrollHeight,
+                            behavior: 'smooth',
+                        });
+
+                        setNewMessageCount(0);
+                        stickToBottom.current = true;
+                    }}
+                    className="absolute bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-full bg-[#641368] px-5 py-2 text-sm font-medium text-white shadow-lg hover:bg-[#7a1a7e]"
+                >
+                    ↓ {newMessageCount} new {newMessageCount === 1 ? 'message' : 'messages'}
+                </button>
+            )}
 
 			{/* Typing indicator bar, just above the input */}
 			{partnerTyping && (
 				<div className='bg-transparent px-3 py-1.5 sm:px-4'>
 					<div className='flex w-full items-center justify-start'>
 						<div className='flex items-center gap-2 rounded-full border border-purple-200 bg-white/90 px-3.5 py-1.5 shadow-sm backdrop-blur-sm'>
-							<span className='text-xs font-medium text-purple-700'>{partner?.name || 'User'} is typing</span>
+                          <span className='text-xs font-medium text-purple-700'>{partner?.name || 'User'} is typing</span>
 							<div className='flex items-center gap-1'>
 								<span className='h-1.5 w-1.5 animate-bounce rounded-full bg-purple-600' style={{ animationDelay: '0ms' }} />
 								<span className='h-1.5 w-1.5 animate-bounce rounded-full bg-purple-600' style={{ animationDelay: '150ms' }} />
