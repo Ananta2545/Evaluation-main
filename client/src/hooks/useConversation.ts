@@ -8,6 +8,7 @@ import { nextQueueOrder, readOutboxMessages, removeOutboxMessage, saveOutboxMess
 import { toast } from "sonner";
 
 const SEND_TIMEOUT_MS = 10_000;
+const MESSAGE_PAGE_SIZE = 50;
 
 type Pending = OutboxMessage;
 
@@ -79,7 +80,9 @@ export const useConversation = (chatId: string) => {
         } as Message]));
       }
     });
-    const { data } = await api.get(`/messages/${chatId}`);
+    const { data } = await api.get(`/messages/${chatId}`, {
+      params: { limit: MESSAGE_PAGE_SIZE },
+    });
     setMessages((prev) =>
       mergeMessages(
         data.messages as Message[],
@@ -99,7 +102,7 @@ export const useConversation = (chatId: string) => {
     setLoadingOlder(true);
     try {
       const { data } = await api.get(`/messages/${chatId}`, {
-        params: { before: oldest._id },
+        params: { before: oldest._id, limit: MESSAGE_PAGE_SIZE },
       });
       const older = (data.messages as Message[]) || [];
       if (older.length) {
