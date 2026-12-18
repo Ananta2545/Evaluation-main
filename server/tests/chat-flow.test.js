@@ -1,6 +1,8 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startTestServer } = require('./helpers');
+const Message = require('../src/models/message.model');
+const mongoose = require('mongoose');
 
 let t, ann, bob, cat, chatId;
 
@@ -135,4 +137,83 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
+});
+
+
+test('a sender can edit their message; both users receive the update and chat preview changes', async () => {
+        const [a, b] = [await t.socketFor(ann.token), await t.socketFor(bob.token)];
+        const id = new mongoose.Types.ObjectId().toString();
+
+        const ack = await new Promise((resolve) => {
+                a.emit('newMessage', { chatId, message: 'original message', _id: id }, resolve);
+        });
+        assert.equal(ack.ok, true);
+
+        const senderUpdate = t.waitFor(a, 'messageEdited');
+        const receiverUpdate = t.waitFor(b, 'messageEdited');
+
+        const response = await t.api('PUT', `/messages/${id}`, {
+                token: ann.token,
+                body: { content: 'edited message' },
+        });
+
+        assert.equal(response.status, 200);
+        assert.equal(response.body.message.content, 'edited message');
+        assert.ok(response.body.message.editedAt);
+
+        const [senderMessage, receiverMessage] = await Promise.all([
+                senderUpdate,
+                receiverUpdate,
+        ]);
+
+        assert.equal(senderMessage.content, 'edited message');
+        assert.equal(receiverMessage.content, 'edited message');
+
+        const chats = (await t.api('GET', '/chats', { token: bob.token })).body.chats;
+        assert.equal(chats[0].lastMessage.content, 'edited message');
+		assert.ok(chats[0].lastMessage.editedAt);
+});
+
+test('only the message sender can edit a message; outsiders are refused', async () => {
+        const a = await t.socketFor(ann.token);
+        const id = new mongoose.Types.ObjectId().toString();
+
+        const ack = await new Promise((resolve) => {
+                a.emit('newMessage', { chatId, message: 'private message', _id: id }, resolve);
+        });
+        assert.equal(ack.ok, true);
+
+        const bobResponse = await t.api('PUT', `/messages/${id}`, {
+                token: bob.token,
+                body: { content: 'unauthorized edit' },
+        });
+        assert.equal(bobResponse.status, 403);
+
+        const catResponse = await t.api('PUT', `/messages/${id}`, {
+                token: cat.token,
+                body: { content: 'outsider edit' },
+        });
+        assert.equal(catResponse.status, 404);
+});
+
+test('editing a message after 15 minutes is refused', async () => {
+        const a = await t.socketFor(ann.token);
+        const id = new mongoose.Types.ObjectId().toString();
+
+        const ack = await new Promise((resolve) => {
+                a.emit('newMessage', { chatId, message: 'old message', _id: id }, resolve);
+        });
+        assert.equal(ack.ok, true);
+
+        await Message.collection.updateOne(
+                { _id: new mongoose.Types.ObjectId(id) },
+                { $set: { createdAt: new Date(Date.now() - 16 * 60 * 1000) } }
+        );
+
+        const response = await t.api('PUT', `/messages/${id}`, {
+                token: ann.token,
+                body: { content: 'too late' },
+        });
+
+        assert.equal(response.status, 400);
 });

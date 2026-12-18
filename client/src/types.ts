@@ -27,6 +27,7 @@ export interface Message {
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
+	editedAt?: string | null;
 }
 
 export interface Partner extends User {
@@ -40,6 +41,7 @@ export interface LastMessage {
 	senderId: string;
 	status: MessageStatus;
 	createdAt: string;
+	editedAt?: string | null;
 }
 
 export interface ChatSummary {

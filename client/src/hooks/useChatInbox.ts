@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '~/lib/api';
@@ -7,7 +8,9 @@ import type { ChatSummary, Message, MessageStatus } from '~/types';
 
 export const INBOX_KEY = ['chats'];
 
-const byLatest = (a: ChatSummary, b: ChatSummary) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
+const byLatest = (a: ChatSummary, b: ChatSummary) =>
+    new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
+
 const isVisible = () => document.visibilityState === 'visible';
 
 /**
@@ -16,73 +19,150 @@ const isVisible = () => document.visibilityState === 'visible';
  * its chat is open on screen right now.
  */
 export const useChatInbox = (openChatId?: string) => {
-	const { user } = useAuth();
-	const { socket } = useSocket();
-	const queryClient = useQueryClient();
-	const openRef = useRef(openChatId);
-	openRef.current = openChatId;
+    const { user } = useAuth();
+    const { socket } = useSocket();
+    const queryClient = useQueryClient();
 
-	const query = useQuery({
-		queryKey: INBOX_KEY,
-		queryFn: async () => (await api.get('/chats')).data.chats as ChatSummary[],
-		enabled: !!user,
-		refetchOnWindowFocus: false,
-	});
+    const openRef = useRef(openChatId);
+    openRef.current = openChatId;
 
-	const update = useCallback(
-		(fn: (chats: ChatSummary[]) => ChatSummary[]) => queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev) => fn(prev ?? [])),
-		[queryClient]
-	);
+    const query = useQuery({
+        queryKey: INBOX_KEY,
+        queryFn: async () => (await api.get('/chats')).data.chats as ChatSummary[],
+        enabled: !!user,
+        refetchOnWindowFocus: false,
+    });
 
-	/** A chat's unread badge goes away (the chat was opened) */
-	const clearUnread = useCallback((chatId: string) => update((chats) => chats.map((c) => (c._id === chatId && c.unreadCount ? { ...c, unreadCount: 0 } : c))), [update]);
+    const update = useCallback(
+        (fn: (chats: ChatSummary[]) => ChatSummary[]) =>
+            queryClient.setQueryData<ChatSummary[]>(INBOX_KEY, (prev) => fn(prev ?? [])),
+        [queryClient]
+    );
 
-	const applyMessage = useCallback(
-		(msg: Message, mine: boolean) => {
-			const known = (queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? []).some((c) => c._id === msg.chat);
-			if (!known) {
-				// someone started a new chat with me
-				queryClient.invalidateQueries({ queryKey: INBOX_KEY });
-				return;
-			}
-			const looking = openRef.current === msg.chat && isVisible();
-			update((chats) =>
-				chats
-					.map((c) =>
-						c._id !== msg.chat
-							? c
-							: {
-									...c,
-									lastActivityAt: msg.createdAt,
-									lastMessage: { _id: msg._id, content: msg.content, hasAttachments: !!msg.attachments?.length, senderId: msg.sender, status: msg.status, createdAt: msg.createdAt },
-									unreadCount: mine || looking ? c.unreadCount : (c.unreadCount || 0) + 1,
-								}
-					)
-					.sort(byLatest)
-			);
-		},
-		[queryClient, update]
-	);
+    /** A chat's unread badge goes away (the chat was opened) */
+    const clearUnread = useCallback(
+        (chatId: string) =>
+            update((chats) =>
+                chats.map((c) =>
+                    c._id === chatId && c.unreadCount
+                        ? { ...c, unreadCount: 0 }
+                        : c
+                )
+            ),
+        [update]
+    );
 
-	useSocketEvent<Message>('messageSent', (msg) => applyMessage(msg, true));
+    const applyMessage = useCallback(
+        (msg: Message, mine: boolean) => {
+            const known = (
+                queryClient.getQueryData<ChatSummary[]>(INBOX_KEY) ?? []
+            ).some((c) => c._id === msg.chat);
 
-	useSocketEvent<Message>('newMessageReceived', (msg) => {
-		applyMessage(msg, false);
-		const looking = openRef.current === msg.chat && isVisible();
-		socket?.emit(looking ? 'messages_read' : 'message_delivered', { chatId: msg.chat, messageIds: [msg._id] });
-	});
+            if (!known) {
+                // Someone started a new chat with me.
+                queryClient.invalidateQueries({ queryKey: INBOX_KEY });
+                return;
+            }
 
-	// ticks of my last message in a chat changed
-	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', ({ chatId, messageIds, status }) =>
-		update((chats) =>
-			chats.map((c) => (c._id === chatId && c.lastMessage?._id && messageIds.includes(c.lastMessage._id) ? { ...c, lastMessage: { ...c.lastMessage, status } } : c))
-		)
-	);
+            const looking =
+                openRef.current === msg.chat && isVisible();
 
-	// the chat on screen has no unread messages
-	useEffect(() => {
-		if (openChatId) clearUnread(openChatId);
-	}, [openChatId, query.data, clearUnread]);
+            update((chats) =>
+                chats
+                    .map((c) =>
+                        c._id !== msg.chat
+                            ? c
+                            : {
+                                  ...c,
+                                  lastActivityAt: msg.createdAt,
+                                  lastMessage: {
+                                      _id: msg._id,
+                                      content: msg.content,
+                                      hasAttachments: !!msg.attachments?.length,
+                                      senderId: msg.sender,
+                                      status: msg.status,
+                                      createdAt: msg.createdAt,
+                                      editedAt: msg.editedAt ?? null,
+                                  },
+                                  unreadCount: mine || looking
+                                      ? c.unreadCount
+                                      : (c.unreadCount || 0) + 1,
+                              }
+                    )
+                    .sort(byLatest)
+            );
+        },
+        [queryClient, update]
+    );
 
-	return { chats: query.data ?? [], loading: query.isLoading, error: query.error, clearUnread };
+    useSocketEvent<Message>('messageSent', (msg) => {
+        applyMessage(msg, true);
+    });
+
+    useSocketEvent<Message>('newMessageReceived', (msg) => {
+        applyMessage(msg, false);
+
+        const looking =
+            openRef.current === msg.chat && isVisible();
+
+        socket?.emit(
+            looking ? 'messages_read' : 'message_delivered',
+            { chatId: msg.chat, messageIds: [msg._id] }
+        );
+    });
+
+    // Ticks of my last message in a chat changed.
+    useSocketEvent<{
+        chatId: string;
+        messageIds: string[];
+        status: MessageStatus;
+    }>('messages_status', ({ chatId, messageIds, status }) => {
+        update((chats) =>
+            chats.map((c) =>
+                c._id === chatId &&
+                c.lastMessage?._id &&
+                messageIds.includes(c.lastMessage._id)
+                    ? {
+                          ...c,
+                          lastMessage: {
+                              ...c.lastMessage,
+                              status,
+                          },
+                      }
+                    : c
+            )
+        );
+    });
+
+    // An edited message updates the inbox preview only if it is the latest message.
+    useSocketEvent<Message>('messageEdited', (msg) => {
+        update((chats) =>
+            chats.map((c) =>
+                c._id === msg.chat && c.lastMessage?._id === msg._id
+                    ? {
+                          ...c,
+                          lastMessage: {
+                              ...c.lastMessage,
+                              content: msg.content,
+                              editedAt: msg.editedAt ?? null,
+                          },
+                      }
+                    : c
+            )
+        );
+    });
+
+    // The chat on screen has no unread messages.
+    useEffect(() => {
+        if (openChatId) {
+            clearUnread(openChatId);
+        }
+    }, [openChatId, query.data, clearUnread]);
+
+    return {
+        chats: query.data ?? [],
+        loading: query.isLoading,
+        error: query.error,
+        clearUnread,
+    };
 };
