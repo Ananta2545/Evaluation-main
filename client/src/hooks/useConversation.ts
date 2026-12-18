@@ -2,13 +2,23 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, ReactionUpdate } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
 
 type Pending = { text: string };
+
+// Keep the latest server version when a socket event and an API response arrive out of order.
+const applyReactionUpdate = (message: Message, update?: ReactionUpdate): Message => {
+	if (!update || update.reactionVersion < (message.reactionVersion || 0)) return message;
+	return {
+		...message,
+		reactions: update.reactions,
+		reactionVersion: update.reactionVersion,
+	};
+};
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
@@ -27,6 +37,7 @@ export const useConversation = (chatId: string) => {
 	const pending = useRef(new Map<string, Pending>());
 	const typingTimer = useRef<ReturnType<typeof setTimeout>>();
 	const messagesRef = useRef<Message[]>([]);
+	const reactionUpdates = useRef(new Map<string, ReactionUpdate>());
 	messagesRef.current = messages;
 	const me = user?._id ?? '';
 
@@ -46,7 +57,12 @@ export const useConversation = (chatId: string) => {
 	// Loads the latest page. Messages still being sent stay in the list.
 	const load = useCallback(async () => {
 		const { data } = await api.get(`/messages/${chatId}`);
-		setMessages((prev) => mergeMessages(data.messages as Message[], prev.filter((m) => m.status === 'sending' || m.status === 'failed')));
+		setMessages((prev) => {
+			const page = (data.messages as Message[]).map((m) =>
+				applyReactionUpdate(m, reactionUpdates.current.get(m._id))
+			);
+			return mergeMessages(page, prev.filter((m) => m.status === 'sending' || m.status === 'failed'));
+		});
 		reportRead(data.messages);
 	}, [chatId, reportRead]);
 
@@ -85,12 +101,12 @@ export const useConversation = (chatId: string) => {
 	useSocketEvent<Message>('messageSent', (msg) => {
 		if (msg.chat !== chatId) return;
 		pending.current.delete(msg._id);
-		setMessages((prev) => mergeMessages(prev, [msg]));
+		setMessages((prev) => mergeMessages(prev, [applyReactionUpdate(msg, reactionUpdates.current.get(msg._id))]));
 	});
 
 	useSocketEvent<Message>('newMessageReceived', (msg) => {
 		if (msg.chat !== chatId) return;
-		setMessages((prev) => mergeMessages(prev, [msg]));
+		setMessages((prev) => mergeMessages(prev, [applyReactionUpdate(msg, reactionUpdates.current.get(msg._id))]));
 		setPartnerTyping(false);
 	});
 
@@ -107,6 +123,31 @@ export const useConversation = (chatId: string) => {
 	});
 	useSocketEvent<{ chatId: string }>('stopTyping', (e) => e.chatId === chatId && setPartnerTyping(false));
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
+
+	// Store each version before updating the UI, so even a reaction received during loading is retained.
+	const receiveReaction = useCallback((update: ReactionUpdate) => {
+		if (update.chatId !== chatId) return;
+		const cached = reactionUpdates.current.get(update.messageId);
+		if (cached && cached.reactionVersion > update.reactionVersion) return;
+		reactionUpdates.current.set(update.messageId, update);
+		setMessages((prev) => prev.map((m) =>
+			m._id === update.messageId ? applyReactionUpdate(m, update) : m
+		));
+	}, [chatId]);
+
+	useSocketEvent<ReactionUpdate>('messageReactionsUpdated', receiveReaction);
+
+	const reactToMessage = useCallback(async (messageId: string, emoji: string | null) => {
+		try {
+			const { data } = await api.patch<ReactionUpdate>(
+				`/messages/${chatId}/${messageId}/reaction`,
+				{ emoji }
+			);
+			receiveReaction(data);
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not update reaction'));
+		}
+	}, [chatId, receiveReaction]);
 
 	const emitText = useCallback(
 		(id: string, text: string) => {
@@ -140,7 +181,7 @@ export const useConversation = (chatId: string) => {
 			setUploads((prev) => [...prev, { id: uploadId, label }]);
 			try {
 				const { data } = await api.post('/messages/attachments', form, { timeout: 120_000 });
-				setMessages((prev) => mergeMessages(prev, [data.message]));
+				setMessages((prev) => mergeMessages(prev, [applyReactionUpdate(data.message, reactionUpdates.current.get(data.message._id))]));
 			} catch (err) {
 				toast.error(errorMessage(err, `Failed to send ${type}`));
 			} finally {
@@ -191,5 +232,6 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, reactToMessage };
 };
+
