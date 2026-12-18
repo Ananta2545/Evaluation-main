@@ -1,6 +1,4 @@
-// The installed React Query declaration omits this symbol although its runtime re-exports it.
-// @ts-expect-error QueryClient is available at runtime but missing from the package's current type export.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
@@ -9,6 +7,14 @@ import { App } from './App';
 import { AuthProvider } from './context/AuthContext';
 import "./index.css";
 
+type AppQueryClient = {
+	clear: () => void;
+	[method: string]: unknown;
+};
+const queryRuntime = await import('@tanstack/react-query');
+const QueryClient = (queryRuntime as unknown as {
+	QueryClient: new (options?: { defaultOptions?: { queries?: { staleTime?: number } } }) => AppQueryClient;
+}).QueryClient;
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000 } } });
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
