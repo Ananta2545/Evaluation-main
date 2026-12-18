@@ -15,6 +15,7 @@ Pick one from [docs/ASSIGNMENTS.md](docs/ASSIGNMENTS.md) and build it fully: ser
 - **Typing…** indicator, **online** status
 - Attachments (photo, video, document: pick, or paste an image) and **voice notes** (record, pause, preview, play with speed control)
 - Clickable links, day separators, grouped bubbles, mobile layout (list or chat, with a back button)
+- **Emoji picker** with categories: inserts at the cursor, works with the keyboard
 - Server: ownership checks on every chat and message, rate-limited login, safe uploads, integration tests
 
 ## Run it
