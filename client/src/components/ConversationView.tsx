@@ -1,4 +1,4 @@
-import { Check, CheckCheck, ChevronDown, ChevronUp, Clock, LoaderCircle, Pencil, Reply, Search, X } from "lucide-react";
+import { Check, CheckCheck, ChevronDown, ChevronUp, Clock, Forward, LoaderCircle, Pencil, Reply, Search, Star, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   MdArrowBack,
@@ -38,7 +38,7 @@ import RenderAttachment from "~/components/RenderAttachment";
 import { useAuth } from "~/context/AuthContext";
 import { useSocket } from "~/context/SocketContext";
 import { useConversation } from "~/hooks/useConversation";
-import { api, fileUrl } from "~/lib/api";
+import { api, errorMessage, fileUrl } from "~/lib/api";
 import type { ChatSummary, Message } from "~/types";
 import { fileFormat } from "~/utils/files";
 import { formatClock, formatLastSeen } from "~/utils/format";
@@ -60,7 +60,7 @@ const MORE_REACTIONS = [
 ];
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
-export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
+export const ConversationView = ({ chat, availableChats }: { chat: ChatSummary; availableChats: ChatSummary[] }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { onlineUsers } = useSocket();
@@ -76,6 +76,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
     toggleReaction,
     editMessage,
     deleteMessage,
+    setStarred,
     notifyTyping,
     hasMore,
     loadingOlder,
@@ -102,6 +103,40 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(
     null,
   );
+  const [starredOpen, setStarredOpen] = useState(false);
+  const [starredLoading, setStarredLoading] = useState(false);
+  const [starredMessages, setStarredMessages] = useState<Message[]>([]);
+  const [forwardMessage, setForwardMessage] = useState<Message | null>(null);
+  const [forwardTargets, setForwardTargets] = useState<string[]>([]);
+  const [forwarding, setForwarding] = useState(false);
+
+  const openStarred = async () => {
+    setStarredOpen(true);
+    setStarredLoading(true);
+    try {
+      const { data } = await api.get('/messages/starred');
+      setStarredMessages(data.messages as Message[]);
+    } catch {
+      toast.error('Could not load starred messages');
+    } finally {
+      setStarredLoading(false);
+    }
+  };
+
+  const forwardSelected = async () => {
+    if (!forwardMessage || !forwardTargets.length) return;
+    setForwarding(true);
+    try {
+      await api.post(`/messages/${forwardMessage._id}/forward`, { targetChatIds: forwardTargets });
+      toast.success(`Forwarded to ${forwardTargets.length} chat${forwardTargets.length === 1 ? '' : 's'}`);
+      setForwardMessage(null);
+      setForwardTargets([]);
+    } catch (error) {
+      toast.error(errorMessage(error, 'Could not forward message'));
+    } finally {
+      setForwarding(false);
+    }
+  };
 
   // In-chat search (B5): server finds matches (including not-loaded ones), we step through and jump/highlight.
   const [searchOpen, setSearchOpen] = useState(false);
@@ -748,6 +783,15 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
           <Button
             variant="ghost"
             size="icon"
+            aria-label="Starred messages"
+            title="Starred messages"
+            onClick={() => void openStarred()}
+          >
+            <Star size={19} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
             aria-label="Search messages"
             title="Search in chat"
             className={searchOpen ? "bg-purple-100 text-[#641368]" : "text-gray-600"}
@@ -957,6 +1001,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                       </p>
                     ) : (
                       <>
+                    {msg.forwarded && <p className="mb-1 flex items-center gap-1 text-[11px] italic text-gray-500"><Forward size={12} /> Forwarded</p>}
                     {msg.replyTo && (
                       <button
                         type="button"
@@ -1066,6 +1111,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
                               }}
                             >
                               <Reply size={16} /> Reply
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              className="cursor-pointer gap-2 rounded px-2 py-1.5"
+                              onSelect={() => void setStarred(msg._id, !msg.isStarred)}
+                            >
+                              <Star size={16} /> {msg.isStarred ? 'Unstar message' : 'Star message'}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              className="cursor-pointer gap-2 rounded px-2 py-1.5"
+                              onSelect={() => {
+                                setForwardMessage(msg);
+                                setForwardTargets([]);
+                              }}
+                            >
+                              <Forward size={16} /> Forward
                             </DropdownMenuItem>
                             {isUserMessage && (
                               <>
@@ -1569,6 +1629,43 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
           </button>
         </div>
       )}
+
+      <Dialog open={starredOpen} onOpenChange={setStarredOpen}>
+        <DialogContent>
+          <DialogTitle>Starred messages</DialogTitle>
+          <div className="max-h-[60vh] space-y-2 overflow-y-auto">
+            {starredLoading ? <p className="py-6 text-center text-sm text-gray-500">Loading…</p> : starredMessages.length === 0 ? <p className="py-6 text-center text-sm text-gray-500">No starred messages yet.</p> : starredMessages.map((item) => {
+              const sourceChat = availableChats.find((candidate) => candidate._id === item.chat);
+              const preview = item.content?.trim() || (item.attachments?.length ? 'Attachment' : 'Message');
+              return <div key={item._id} className="flex items-center gap-2 rounded-lg border p-2">
+                <button type="button" className="min-w-0 flex-1 text-left" onClick={() => { setStarredOpen(false); if (item.chat !== chat._id) navigate(`/chats/${item.chat}`); else void scrollToMessage(item._id); }}>
+                  <span className="block text-xs font-semibold text-[#641368]">{sourceChat?.partner?.name || 'Chat'}</span>
+                  <span className="block truncate text-sm text-gray-700">{preview}</span>
+                </button>
+                <button type="button" aria-label="Unstar message" className="rounded p-2 text-amber-500 hover:bg-amber-50" onClick={() => { void setStarred(item._id, false); setStarredMessages((prev) => prev.filter((message) => message._id !== item._id)); }}><Star size={16} fill="currentColor" /></button>
+              </div>;
+            })}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!forwardMessage} onOpenChange={(open) => { if (!open && !forwarding) { setForwardMessage(null); setForwardTargets([]); } }}>
+        <DialogContent>
+          <DialogTitle>Forward message</DialogTitle>
+          <p className="truncate rounded bg-gray-50 p-2 text-sm text-gray-600">{forwardMessage?.content?.trim() || (forwardMessage?.attachments?.length ? 'Attachment' : 'Message')}</p>
+          <div className="max-h-[45vh] space-y-1 overflow-y-auto">
+            {availableChats.filter((candidate) => candidate._id !== chat._id).map((candidate) => <label key={candidate._id} className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 hover:bg-purple-50">
+              <input type="checkbox" checked={forwardTargets.includes(candidate._id)} disabled={!forwardTargets.includes(candidate._id) && forwardTargets.length >= 10} onChange={(event) => setForwardTargets((prev) => event.target.checked ? [...prev, candidate._id] : prev.filter((id) => id !== candidate._id))} />
+              <span className="truncate text-sm">{candidate.partner?.name || 'Deleted user'}</span>
+            </label>)}
+            {availableChats.filter((candidate) => candidate._id !== chat._id).length === 0 && <p className="py-4 text-center text-sm text-gray-500">No other chats available.</p>}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={forwarding} onClick={() => setForwardMessage(null)}>Cancel</Button>
+            <Button disabled={!forwardTargets.length || forwarding} onClick={() => void forwardSelected()}>{forwarding ? 'Forwarding…' : `Forward${forwardTargets.length ? ` (${forwardTargets.length})` : ''}`}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Voice Message Preview Modal */}
       <Dialog open={isOpen}>

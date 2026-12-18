@@ -25,7 +25,10 @@ router.patch('/chats/:chatId/settings', isLoggedIn, chats.updateChatSettings);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 
 router.get('/messages/:chatId/search', isLoggedIn, messages.searchInChat);
+router.get('/messages/starred', isLoggedIn, messages.listStarred);
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
+router.put('/messages/:messageId/star', isLoggedIn, messages.setMessageStar);
+router.post('/messages/:messageId/forward', isLoggedIn, messages.forwardMessage);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.put('/messages/:messageId/reaction', isLoggedIn, messages.reactToMessage);
 router.put('/messages/:messageId', isLoggedIn, messages.editMessageFor);

@@ -39,6 +39,8 @@ const toMessageDto = (m, viewerId) => {
 			: null,
 		type: o.type || 'text',
 		status: o.status,
+		forwarded: !!o.forwarded,
+		isStarred: !!viewerId && ids(o.starredBy).includes(String(viewerId)),
 		createdAt: o.createdAt,
 		editedAt: o.editedAt || null,
 		isDeleted: globallyDeleted,

@@ -361,6 +361,15 @@ export const useConversation = (chatId: string) => {
     [socket, chatId],
   );
 
+  const setStarred = useCallback(async (messageId: string, starred: boolean) => {
+    try {
+      const { data } = await api.put(`/messages/${messageId}/star`, { starred });
+      setMessages((prev) => mergeMessages(prev, [data.message as Message]));
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not update starred message'));
+    }
+  }, []);
+
   /** Set, change or remove my reaction on a message (empty emoji removes it). */
   const toggleReaction = useCallback(
     async (messageId: string, emoji: string) => {
@@ -557,6 +566,7 @@ export const useConversation = (chatId: string) => {
     toggleReaction,
     editMessage,
     deleteMessage,
+    setStarred,
     notifyTyping,
     hasMore,
     loadingOlder,

@@ -37,7 +37,7 @@ const removeAttachments = async (attachments = []) => {
  *  - the sender's other open apps get `messageSent` (the sending app uses it to show the first tick),
  *    the receiver's apps get `newMessageReceived`
  */
-const createMessage = async ({ chat, senderId, id, content = '', attachments = [], replyTo = null }) => {
+const createMessage = async ({ chat, senderId, id, content = '', attachments = [], replyTo = null, forwarded = false }) => {
 	const _id = id && mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : new mongoose.Types.ObjectId();
 
 	let message = await Message.findById(_id);
@@ -52,7 +52,7 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 			if (!original) throw new HttpError(400, 'Reply target not found in this chat');
 			replyToId = original._id;
 		}
-		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments, replyTo: replyToId });
+		message = await Message.create({ _id, chat: chat._id, sender: senderId, content, attachments, replyTo: replyToId, forwarded });
 		await Chat.updateOne({ _id: chat._id }, { $set: { lastActivityAt: message.createdAt } });
 	}
 
@@ -61,6 +61,22 @@ const createMessage = async ({ chat, senderId, id, content = '', attachments = [
 	emitToUser(senderId, 'messageSent', toMessageDto(message, senderId));
 	emitToUser(receiverId, 'newMessageReceived', toMessageDto(message, receiverId));
 	return { message, dto: toMessageDto(message, senderId) };
+};
+
+const setStarred = async ({ chatId, messageId, userId, starred }) => {
+	if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, 'Invalid message id');
+	const message = await Message.findOne({ _id: messageId, chat: chatId });
+	if (!message || (message.deletedFor || []).some((id) => String(id) === String(userId)))
+		throw new HttpError(404, 'Message not found in this chat');
+	if (message.isDeleted || message.deletedAt) throw new HttpError(400, 'Message was deleted');
+	if (starred) {
+		await Message.updateOne({ _id: messageId }, { $addToSet: { starredBy: userId } });
+		message.starredBy = [...(message.starredBy || []), userId];
+	} else {
+		await Message.updateOne({ _id: messageId }, { $pull: { starredBy: userId } });
+		message.starredBy = (message.starredBy || []).filter((id) => String(id) !== String(userId));
+	}
+	return toMessageDto(message, userId);
 };
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -277,6 +293,7 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 
 module.exports = {
 	createMessage,
+	setStarred,
 	searchMessages,
 	setReaction,
 	editMessage,

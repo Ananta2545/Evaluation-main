@@ -126,7 +126,7 @@ export const ChatsPage = () => {
 						<p className='mt-2 max-w-sm text-sm text-gray-500'>Pick a chat on the left to read it, or start a new one.</p>
 					</section>
 				) : chat ? (
-					<ConversationView key={chat._id} chat={chat} />
+					<ConversationView key={chat._id} chat={chat} availableChats={chats} />
 				) : loading || fetching ? (
 					<div className='flex h-full items-center justify-center bg-[#F7F3FA]'>
 						<Loader2 className='animate-spin text-purple-500' />

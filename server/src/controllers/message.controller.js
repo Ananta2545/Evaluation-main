@@ -2,9 +2,10 @@ const Message = require("../models/message.model");
 const asyncHandler = require("../utils/asyncHandler");
 const HttpError = require("../utils/httpError");
 const { requireChatFor } = require("../utils/chatAccess");
+const Chat = require('../models/chat.model');
 const { toMessageDto } = require("../utils/messageDto");
 const { kindOfMime } = require("../middleware/upload");
-const { createMessage, searchMessages, setReaction, editMessage, deleteMessage, advanceStatus } = require("../services/messageService");
+const { createMessage, searchMessages, setReaction, editMessage, deleteMessage, advanceStatus, setStarred } = require("../services/messageService");
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -44,6 +45,40 @@ const listMessages = asyncHandler(async (req, res) => {
     .filter((m) => !(m.deletedFor || []).some((id) => String(id) === String(req.user._id)))
     .map((m) => toMessageDto(m, req.user._id));
   res.json({ success: true, messages, hasMore });
+});
+
+const setMessageStar = asyncHandler(async (req, res) => {
+	const message = await Message.findById(req.params.messageId, { chat: 1 }).lean();
+	if (!message) throw new HttpError(404, 'Message not found');
+	await requireChatFor(message.chat, req.user._id);
+	const starred = req.body?.starred === true;
+	const dto = await setStarred({ chatId: message.chat, messageId: req.params.messageId, userId: req.user._id, starred });
+	res.json({ success: true, message: dto });
+});
+
+const listStarred = asyncHandler(async (req, res) => {
+	const chats = await Chat.find({ participants: req.user._id }, { _id: 1 }).lean();
+	const rows = await Message.find({ chat: { $in: chats.map((chat) => chat._id) }, starredBy: req.user._id, isDeleted: { $ne: true }, deletedFor: { $ne: req.user._id } })
+		.sort({ createdAt: -1, _id: -1 }).populate('replyTo', 'content attachments sender type deletedAt isDeleted deletedFor').lean();
+	res.json({ success: true, messages: rows.map((message) => toMessageDto(message, req.user._id)) });
+});
+
+const forwardMessage = asyncHandler(async (req, res) => {
+	const source = await Message.findById(req.params.messageId).lean();
+	if (!source || source.isDeleted || source.deletedAt || (source.deletedFor || []).some((id) => String(id) === String(req.user._id)))
+		throw new HttpError(404, 'Message not found');
+	await requireChatFor(source.chat, req.user._id);
+	const requested = Array.isArray(req.body?.targetChatIds) ? [...new Set(req.body.targetChatIds.map(String))] : [];
+	if (!requested.length || requested.length > 10) throw new HttpError(400, 'Choose between 1 and 10 chats');
+	const targetChats = await Promise.all(requested.map((id) => requireChatFor(id, req.user._id)));
+	const results = await Promise.all(targetChats.map((chat) => createMessage({
+		chat,
+		senderId: req.user._id,
+		content: source.content || '',
+		attachments: source.attachments || [],
+		forwarded: true,
+	})));
+	res.status(201).json({ success: true, messages: results.map(({ dto }) => dto) });
 });
 
 // GET /api/messages/:chatId/search?q=&before=&limit= — text search in one chat (newest match first)
@@ -138,4 +173,4 @@ const sendAttachments = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, searchInChat, markChatRead, sendAttachments, reactToMessage, editMessageFor, deleteMessageFor };
+module.exports = { listMessages, listStarred, setMessageStar, forwardMessage, searchInChat, markChatRead, sendAttachments, reactToMessage, editMessageFor, deleteMessageFor };

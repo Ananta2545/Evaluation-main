@@ -28,6 +28,8 @@ const messageSchema = new Schema(
 		content: { type: String, trim: true, maxlength: 4000, default: '' },
 		attachments: { type: [attachmentSchema], default: [] },
 		reactions: { type: [reactionSchema], default: [] },
+		starredBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+		forwarded: { type: Boolean, default: false },
 		replyTo: { type: Schema.Types.ObjectId, ref: 'Message', default: null },
 		// Deletion (B3): `deletedFor` is the per-user "delete for me" list; `isDeleted` is "delete for everyone".
 		// Reply previews show "Message deleted" when a message is globally deleted or hidden for the viewer.

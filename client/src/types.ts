@@ -43,6 +43,8 @@ export interface Message {
 	replyTo?: ReplyTo | null;
 	type?: 'text';
 	status: MessageStatus;
+	forwarded?: boolean;
+	isStarred?: boolean;
 	createdAt: string;
 	/** set when the sender edited the text (B4); the bubble shows "edited" */
 	editedAt?: string | null;
