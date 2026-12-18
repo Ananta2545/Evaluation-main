@@ -5,6 +5,8 @@ const { requireChatFor } = require('../utils/chatAccess');
 const { toMessageDto } = require('../utils/messageDto');
 const { kindOfMime } = require('../middleware/upload');
 const { createMessage, advanceStatus } = require('../services/messageService');
+const { emitToUser } = require('../socket/realtime');
+const { otherParticipant } = require('../utils/chatAccess');
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -57,4 +59,31 @@ const sendAttachments = asyncHandler(async (req, res) => {
 	res.status(201).json({ success: true, message: dto });
 });
 
-module.exports = { listMessages, markChatRead, sendAttachments };
+
+// PUT /api/messages/:messageId/reactions — one reaction per user; sending the same emoji toggles it off.
+const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const updateReaction = asyncHandler(async (req, res) => {
+	const { emoji } = req.body || {};
+	if (typeof emoji !== 'string' || !ALLOWED_REACTIONS.includes(emoji)) {
+		throw new HttpError(400, 'Choose a supported reaction');
+	}
+	const message = await Message.findById(req.params.messageId);
+	if (!message) throw new HttpError(404, 'Message not found');
+	const chat = await requireChatFor(message.chat, req.user._id);
+	const existing = message.reactions.find((r) => String(r.user) === String(req.user._id));
+	if (existing?.emoji === emoji) {
+		message.reactions = message.reactions.filter((r) => String(r.user) !== String(req.user._id));
+	} else if (existing) {
+		existing.emoji = emoji;
+	} else {
+		message.reactions.push({ user: req.user._id, emoji });
+	}
+	await message.save();
+	const reactions = message.reactions.map((r) => ({ user: String(r.user), emoji: r.emoji }));
+	const payload = { chatId: String(chat._id), messageId: String(message._id), reactions };
+	emitToUser(req.user._id, 'messageReactionUpdated', payload);
+	emitToUser(otherParticipant(chat, req.user._id), 'messageReactionUpdated', payload);
+	res.json({ success: true, ...payload });
+});
+
+module.exports = { listMessages, markChatRead, sendAttachments, updateReaction };

@@ -20,13 +20,14 @@ import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
+const REACTION_OPTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, reactToMessage } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -324,6 +325,18 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												</span>
 											)}
 										</p>
+										<div className='mt-2 flex flex-wrap items-center gap-1' aria-label='Message reactions'>
+											{Object.entries((msg.reactions || []).reduce<Record<string, number>>((counts, reaction) => {
+												counts[reaction.emoji] = (counts[reaction.emoji] || 0) + 1;
+												return counts;
+											}, {})).map(([emoji, count]) => {
+												const selected = (msg.reactions || []).some((reaction) => reaction.user === user?._id && reaction.emoji === emoji);
+												return <button key={emoji} type='button' onClick={() => reactToMessage(msg._id, emoji)} aria-label={`${emoji} reaction, ${count} total`} aria-pressed={selected} className={`rounded-full border px-2 py-0.5 text-xs ${selected ? 'border-purple-400 bg-purple-100' : 'border-gray-200 bg-white/80'}`}>{emoji} {count}</button>;
+											})}
+											<div className='flex items-center gap-0.5' aria-label='Add a reaction'>
+												{REACTION_OPTIONS.map((emoji) => <button key={emoji} type='button' onClick={() => reactToMessage(msg._id, emoji)} aria-label={`React ${emoji}`} title={`React ${emoji}`} className='rounded-full px-1 py-0.5 text-sm opacity-70 hover:bg-purple-100 hover:opacity-100'>{emoji}</button>)}
+											</div>
+										</div>
 									</div>
 								</div>
 							);

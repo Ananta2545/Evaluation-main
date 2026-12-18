@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageReaction, MessageStatus } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
@@ -92,6 +92,11 @@ export const useConversation = (chatId: string) => {
 		if (msg.chat !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, [msg]));
 		setPartnerTyping(false);
+	});
+
+	useSocketEvent<{ chatId: string; messageId: string; reactions: MessageReaction[] }>('messageReactionUpdated', (event) => {
+		if (event.chatId !== chatId) return;
+		setMessages((prev) => prev.map((message) => message._id === event.messageId ? { ...message, reactions: event.reactions } : message));
 	});
 
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
@@ -191,5 +196,14 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	const reactToMessage = useCallback(async (messageId: string, emoji: string) => {
+		try {
+			const { data } = await api.put(`/messages/${messageId}/reactions`, { emoji });
+			setMessages((prev) => prev.map((message) => message._id === messageId ? { ...message, reactions: data.reactions } : message));
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not update reaction'));
+		}
+	}, []);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, reactToMessage };
 };

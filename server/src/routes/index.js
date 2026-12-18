@@ -23,6 +23,7 @@ router.post('/chats', isLoggedIn, chats.accessChat);
 router.get('/chats/:chatId', isLoggedIn, chats.getChat);
 
 router.get('/messages/:chatId', isLoggedIn, messages.listMessages);
+router.put('/messages/:messageId/reactions', isLoggedIn, messages.updateReaction);
 router.put('/messages/read/:chatId', isLoggedIn, messages.markChatRead);
 router.post('/messages/attachments', isLoggedIn, attachmentUpload, messages.sendAttachments);
 
