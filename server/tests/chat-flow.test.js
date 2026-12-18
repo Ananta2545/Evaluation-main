@@ -136,3 +136,33 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+
+test('message reactions are private to chat members, live, changeable and removable', async () => {
+	const [a, b, c] = [await t.socketFor(ann.token), await t.socketFor(bob.token), await t.socketFor(cat.token)];
+	const messageId = '65f000000000000000000099';
+	const sent = await t.api('POST', '/chats', { token: ann.token, body: { userId: bob.user._id } });
+	const reactionChatId = sent.body.chat._id;
+	const sendAck = await new Promise((resolve) => a.emit('newMessage', { chatId: reactionChatId, message: 'react to me', _id: messageId }, resolve));
+	assert.equal(sendAck.ok, true);
+
+	const live = t.waitFor(b, 'messageReactionUpdated');
+	const added = await t.api('PUT', `/messages/${messageId}/reactions`, { token: ann.token, body: { emoji: '👍' } });
+	assert.equal(added.status, 200);
+	assert.deepEqual(added.body.reactions, [{ user: ann.user._id, emoji: '👍' }]);
+	assert.deepEqual(await live, { chatId: reactionChatId, messageId, reactions: [{ user: ann.user._id, emoji: '👍' }] });
+
+	const changed = await t.api('PUT', `/messages/${messageId}/reactions`, { token: ann.token, body: { emoji: '❤️' } });
+	assert.deepEqual(changed.body.reactions, [{ user: ann.user._id, emoji: '❤️' }]);
+	const removed = await t.api('PUT', `/messages/${messageId}/reactions`, { token: ann.token, body: { emoji: '❤️' } });
+	assert.deepEqual(removed.body.reactions, []);
+
+	const invalid = await t.api('PUT', `/messages/${messageId}/reactions`, { token: ann.token, body: { emoji: '<script>' } });
+	assert.equal(invalid.status, 400);
+	const outsider = await t.api('PUT', `/messages/${messageId}/reactions`, { token: cat.token, body: { emoji: '😂' } });
+	assert.equal(outsider.status, 404);
+
+	const page = await t.api('GET', `/messages/${reactionChatId}`, { token: bob.token });
+	assert.deepEqual(page.body.messages.find((m) => m._id === messageId).reactions, []);
+	a.close(); b.close(); c.close();
+});
