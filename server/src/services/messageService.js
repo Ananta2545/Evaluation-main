@@ -57,4 +57,43 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+const updateReaction = async ({ chatId, messageId, userId, emoji }) => {
+	const message = await Message.findOne({ _id: messageId, chat: chatId });
+	if (!message) throw new Error('Message not found');
+
+	const existing = message.reactions.find(
+		(reaction) => String(reaction.user) === String(userId)
+	);
+
+	if (existing) {
+		if (existing.emoji === emoji) {
+			message.reactions = message.reactions.filter(
+				(reaction) => String(reaction.user) !== String(userId)
+			);
+		} else {
+			existing.emoji = emoji;
+		}
+	} else {
+		message.reactions.push({ user: userId, emoji });
+	}
+
+	await message.save();
+
+	const dto = {
+		chatId: String(chatId),
+		messageId: String(message._id),
+		reactions: toMessageDto(message).reactions,
+	};
+
+	const chat = await Chat.findById(chatId);
+	if (!chat) throw new Error('Chat not found');
+
+	const receiverId = otherParticipant(chat, userId);
+
+	emitToUser(userId, 'messageReactionUpdated', dto);
+	emitToUser(receiverId, 'messageReactionUpdated', dto);
+
+	return dto;
+};
+
+module.exports = { createMessage, advanceStatus, isOnline, updateReaction };

@@ -1,11 +1,12 @@
 const { Server } = require('socket.io');
+const mongoose = require('mongoose');
 const User = require('../models/user.model');
 const Chat = require('../models/chat.model');
 const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, updateReaction } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -50,7 +51,7 @@ const setupSocket = (httpServer) => {
 		socket.join(userRoom(me));
 
 		socket.on('newMessage', async (payload = {}, ack) => {
-			const reply = typeof ack === 'function' ? ack : () => {};
+			const reply = typeof ack === 'function' ? ack : () => { };
 			try {
 				const content = String(payload.message ?? '').trim();
 				if (!content) return reply({ ok: false, error: 'Message is empty' });
@@ -77,6 +78,39 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('message_delivered', statusHandler('delivered'));
 		socket.on('messages_read', statusHandler('read'));
+
+		socket.on('toggleReaction', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => { };
+
+			try {
+				const { chatId, messageId, emoji } = payload;
+
+				const allowedEmojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+				if (!mongoose.isValidObjectId(messageId)) {
+					return reply({ ok: false, error: 'Invalid message' });
+				}
+
+				if (!allowedEmojis.includes(emoji)) {
+					return reply({ ok: false, error: 'Invalid reaction' });
+				}
+
+				const chat = await findChatFor(chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+
+				const result = await updateReaction({
+					chatId: chat._id,
+					messageId,
+					userId: me,
+					emoji,
+				});
+
+				reply({ ok: true, data: result });
+			} catch (err) {
+				console.error('[socket] toggleReaction failed:', err.message);
+				reply({ ok: false, error: 'Could not update reaction' });
+			}
+		});
 
 		const typingHandler = (event) => async ({ chatId } = {}) => {
 			try {
