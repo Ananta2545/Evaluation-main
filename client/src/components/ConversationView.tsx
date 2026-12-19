@@ -8,6 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
+import { EmojiPicker } from '~/components/emoji-picker';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
@@ -215,6 +216,21 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		}
 	};
 
+	const handleEmojiSelect = (emoji: string) => {
+		const el = messageInputRef.current;
+		const start = el?.selectionStart ?? newMessage.length;
+		const end = el?.selectionEnd ?? newMessage.length;
+		const next = newMessage.slice(0, start) + emoji + newMessage.slice(end);
+		const nextCursor = start + emoji.length;
+		setNewMessage(next);
+		notifyTyping();
+		requestAnimationFrame(() => {
+			if (!messageInputRef.current) return;
+			messageInputRef.current.focus();
+			messageInputRef.current.setSelectionRange(nextCursor, nextCursor);
+		});
+	};
+
 	return (
 		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
 			{/* Header */}
@@ -419,6 +435,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 									</DropdownMenuItem>
 								</DropdownMenuContent>
 							</DropdownMenu>
+							{!recording && <EmojiPicker onSelect={handleEmojiSelect} disabled={!partner} />}
 							{recording && (
 								<>
 									<Button variant='ghost' size='icon' type='button' aria-label='Discard recording' title='Discard recording' onClick={cancelRecording} className={`${composerIconClass} text-red-500 hover:text-red-600`}>
